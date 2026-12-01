@@ -76,8 +76,8 @@ If you need one of these, or an example for your setup, please open a [GitHub is
 
 ## RF-FIELDWORK
 
-- Lab home (all tools, narrated films and progress): https://rf-fieldwork.pages.dev/?lang=en
-- This tool's page: https://rf-fieldwork.pages.dev/tbgen/?lang=en
+- Lab home (all tools, narrated films and progress): https://rf-fieldwork.com/?lang=en
+- This tool's page: https://rf-fieldwork.com/tbgen/?lang=en
 
 Other open-source tools:
 

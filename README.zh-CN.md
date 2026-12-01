@@ -75,8 +75,8 @@ L-a 至 L-d、会话保留和结果核验详见[规范](docs/SPEC.md)。
 
 ## RF-FIELDWORK
 
-- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.pages.dev/?lang=zh
-- 本工具介绍页：https://rf-fieldwork.pages.dev/tbgen/?lang=zh
+- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.com/?lang=zh
+- 本工具介绍页：https://rf-fieldwork.com/tbgen/?lang=zh
 
 其他开源工具：
 
