@@ -1,16 +1,11 @@
-# VCO TB Generator 1.1.0
+# VCO TB Generator 1.2.0
 
-Tests added to an existing Maestro setup can inherit saved global model-group
-corners. Result coverage checks the reported model files and named sections for
-each corner, along with the numeric sweep and corner values. A missing or
-different model section leaves the point unmatched.
+- **Editor.** `vco-tbgen ui --request REQUEST.json` opens a Studio work-library request: review the DUT ports and
+  roles, set the operating point (supplies, bias, temperature, default codes), HB / noise settings and optional
+  corners, then **Generate TB** writes the schematic, config and Maestro test into one cell of the same work library.
+  Existing cells are protected; replacing one needs a confirmation and keeps a backup.
+- **Work-library request** `vco.tb-request.v1` ([contract](docs/TB_REQUEST.md)); bus DUT terminals such as
+  `MAIN<3:0>` are expanded for role assignment and kept as OA buses.
+- **L-e delivery test** with per-code corners, supply pushing and temperature drift, and `delivery-summary`.
 
-The supported format is a saved IC6.1.8 setupdb v6 group with absolute model-file
-paths, named sections and the All/Global scope. Unsupported saved group
-formats are rejected before launch. See the [calling rules](docs/CALLING_RULES.md)
-and [specification](docs/SPEC.md).
-
-The fixture schema remains `vco-tbgen.spec.v1`. Try the fictional L-c request
-under [examples](examples) with `vco-tbgen plan examples/generic-request.json --json`.
-Native operations require your own licensed Cadence installation and model
-binding.
+See [CHANGELOG.md](CHANGELOG.md).

@@ -16,7 +16,7 @@
 
 ## 环境要求
 
-Python 3.11+ 可离线验证输入和生成计划。原生操作需要自行准备有许可证的 Virtuoso IC6.1.8 级环境、Spectre、相应 PDK 和 OA 库映射。软件提供 CLI 和 Python 接口，无图形界面和第三方 Python 运行依赖。
+Python 3.11+ 可离线验证输入和生成计划。原生操作需要自行准备有许可证的 Virtuoso IC6.1.8 级环境、Spectre、相应 PDK 和 OA 库映射。软件提供 CLI、Python 接口和基于 Tkinter 的编辑器，无第三方 Python 运行依赖。
 
 现有 IC6.1.8 配置可继承保存的全局模型组工艺角。结果校验会核对模型文件、
 section 和扫参变量。参见 [调用规则](docs/CALLING_RULES.md)。
@@ -38,6 +38,8 @@ vco-tbgen plan examples/generic-request.json --json
 
 支持已导出的 Design Lab 工程、已有 Maestro 测试，以及为选定 DUT 新建测试电路。[API 指南](docs/API.md)描述了三种入口和供本地加锁或调度使用的可选命令模板。
 
+用 `vco-tbgen ui --request REQUEST.json` 打开 Studio 生成的请求：核对 DUT 接口，编辑工作点，一键在工作库的同一个 cell 里生成三个视图（schematic、config、maestro）。请求格式见[工作库请求约定](docs/TB_REQUEST.md)（英文）。
+
 ## CLI
 
 | 命令 | 输入与输出 |
@@ -46,7 +48,9 @@ vco-tbgen plan examples/generic-request.json --json
 | `describe --cds-lib PATH --lib LIB --cell CELL` | 读取 symbol 端口 |
 | `classify DESCRIPTOR.json` | 离线建议端口角色及总线顺序 |
 | `dut-only REQUEST.json` | 原生读取 L-a DUT |
-| `from-design-lab REQUEST.json --level L-b` | 根据导出数据或工程生成 spec。用 `L-c` 配置振荡器分析。 |
+| `ui [--request REQUEST.json]` | 编辑工作库请求并生成 L-c |
+| `from-design-lab REQUEST.json --level L-c` | 根据工作库请求、导出数据或工程生成 spec。`L-b` 只生成测试电路，`L-e` 增加交付指标和工艺角。 |
+| `delivery-summary RUN.json --spec SPEC.json` | 汇总 L-e 的码、电源和温度扫描点 |
 | `plan SPEC.json` | 离线校验并返回计划与 spec 哈希 |
 | `materialize SPEC.json --plan PLAN.json` | 原生生成 schematic/config 或 Maestro 测试 |
 | `run MATERIALIZED.json` | 运行指定的已保存 Maestro 测试 |
