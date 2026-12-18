@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Add the Tk editor and Studio work-library request. Generate the schematic, config and Maestro test in one cell.
+- Expand DUT bus members for role assignment while retaining the original OA bus terminals.
+- Add the L-e delivery test and qualified code, pushing and temperature-drift summaries.
+
 ## 1.1.0
 
 - Inherit supported Maestro model-group corners when adding a test to an existing setup.

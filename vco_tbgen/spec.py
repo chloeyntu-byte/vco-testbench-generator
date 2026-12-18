@@ -93,20 +93,25 @@ def validate(spec):
     if level == 'L-b':
         if spec['mode'] != 'create_new' or kinds or injection or spec.get('analysis_bundle'):
             errors.append('/completeness: L-b creates a new fixture without an analysis or injection')
-    elif level == 'L-c':
+    elif level in ('L-c', 'L-e'):
         if kinds != {'hb', 'hbnoise'} or injection or spec.get('analysis_bundle'):
-            errors.append('/completeness: L-c requires HB and HBNOISE without ISF')
+            errors.append('/completeness: '+level+' requires HB and HBNOISE without ISF')
         required = spec.get('required', {})
         if set(required.get('analyses', [])) != {'hb', 'hbnoise'}:
-            errors.append('/required/analyses: L-c requires qualified HB and HBNOISE')
+            errors.append('/required/analyses: '+level+' requires qualified HB and HBNOISE')
         names = {row['name'] for row in required.get('outputs', []) if row['kind'] == 'scalar'}
         outputs = {row['name'] for row in spec.get('outputs', []) if row.get('plot', True)}
         if not (names <= outputs and 'VCO_HB_F0_Hz' in names
                 and any(name.startswith('VCO_HBNOISE_PN_') for name in names)
                 and any(name.endswith('_PDC_W') for name in names)):
-            errors.append('/required/outputs: L-c requires enabled f0, phase noise and supply power')
+            errors.append('/required/outputs: '+level+' requires enabled f0, phase noise and supply power')
+        if level == 'L-e':
+            from .delivery import delivery_errors
+            errors.extend(delivery_errors(spec))
     elif level == 'L-d' and (not injection or not spec.get('analysis_bundle')):
         errors.append('/completeness: L-d requires an ISF bundle with a selected D-S injection')
+    if level != 'L-e' and 'delivery' in spec:
+        errors.append('/delivery: the delivery plan belongs to L-e')
     unsupported = {a['kind'] for a in spec['analyses']} & {'pss', 'pnoise', 'tran'}
     if unsupported:
         errors.append('/analyses: authoring '+', '.join(sorted(unsupported))+' is unsupported; inherited tests are preserved')

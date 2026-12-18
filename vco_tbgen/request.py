@@ -1,0 +1,103 @@
+"""Translate a versioned editor request into the existing fixture contract."""
+import copy
+import math
+import re
+
+from .catalog import expand_bus
+from .oscillator import install_oscillator
+from .spec import validate
+
+SCHEMA = 'vco.tb-request.v1'
+ROLES = ('supply', 'ground', 'output_p', 'output_n', 'bias', 'control',
+         'register', 'unused', 'external', 'unknown')
+IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def finite(value, field):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(field + ' must be a finite number')
+    return value
+
+
+def to_spec(request, *, completeness='L-c'):
+    if request.get('schema') != SCHEMA:
+        raise ValueError('Expected ' + SCHEMA)
+    if completeness not in ('L-b', 'L-c', 'L-e'):
+        raise ValueError('TB requests support L-b, L-c and L-e')
+    if 'delivery' in request and completeness != 'L-e':
+        raise ValueError('Delivery options require L-e')
+    data = copy.deepcopy(request)
+    dut, target = data['dut'], data['maestro']
+    if dut['lib'] != target['lib'] or dut['cell'] == target['cell'] or target['view'] != 'maestro':
+        raise ValueError('Choose a distinct TB cell in the DUT work library with a maestro view')
+    if not IDENTIFIER.fullmatch(target['cell']):
+        raise ValueError('TB cell must be an OA identifier')
+    if dut.pop('symbol_view', 'symbol') != 'symbol':
+        raise ValueError('The DUT instance requires a symbol view')
+    variables = data['variables']
+    for name, value in variables.items():
+        if not IDENTIFIER.fullmatch(name):
+            raise ValueError('Invalid variable name ' + name)
+        finite(value, name)
+
+    ports = data['ports']
+    buses = {}
+    members = {port['name'] for port in ports}
+    for name in data.get('buses', []):
+        bits = expand_bus(name)
+        if len(bits) < 2 or not set(bits) <= members or set(bits).intersection(
+                bit for group in buses.values() for bit in group):
+            raise ValueError('Bus must map to distinct expanded ports: ' + name)
+        buses[name] = bits
+    for port in ports:
+        # Ground follows the edited role. Keep the declared net for all other roles.
+        if port['role'] == 'ground':
+            port['net'] = '0'
+    supplies = data['supplies']
+    saves = [save for src in supplies for save in (
+        dict(name='/' + src['positive'], kind='net'),
+        dict(name='/' + src['name'] + '/PLUS', kind='terminal'))]
+    analysis = data['analysis']
+    temperature = finite(data.get('temperature_c', 27), 'Temperature')
+    source = {'kind': SCHEMA, 'port_buses': buses}
+    if data.get('lock_command'):
+        source['lock_command'] = data['lock_command']
+    spec = dict(schema='vco-tbgen.spec.v1', completeness='L-b', mode='create_new',
+                workspace=data['workspace'], cds_lib=data['cds_lib'], library_path=data['library_path'],
+                dut=dut, maestro=target, ports=ports, supplies=supplies, controls=data.get('controls', []),
+                registers=data.get('registers', []), variables=variables, models=data.get('models', []),
+                corners=data.get('corners', []), analyses=[], outputs=[], saves=saves,
+                simulator_options={'temp': str(temperature), 'reltol': '1e-4'},
+                runtime=data.get('runtime', {}), source=source)
+    if completeness != 'L-b':
+        pair = []
+        for role in ('output_p', 'output_n'):
+            nets = {port['net'] for port in ports if port['role'] == role}
+            if len(nets) != 1:
+                raise ValueError('Assign exactly one net to ' + role)
+            pair.append(nets.pop())
+        positive, negative = pair
+        saves[:0] = [dict(name='/' + name, kind='net') for name in pair]
+        frequency = finite(analysis['frequency_hz'], 'Frequency guess')
+        harmonics = analysis.get('harmonics', 15)
+        offsets = analysis.get('offsets_hz', [10000.])
+        if supplies:
+            # The first supply is the nominal core rail, independent of pin naming.
+            value = supplies[0]['value']
+            vdd = float(variables[value] if value in variables else value)
+            spec['initial_conditions'] = {positive: vdd + .0005, negative: vdd - .0005}
+        args = dict(frequency=str(frequency), positive='/' + positive, negative='/' + negative)
+        if completeness == 'L-e':
+            from .delivery import install_delivery
+            options = dict(data.get('delivery', {}))
+            options.setdefault('offsets_hz', offsets)
+            spec = install_delivery(spec, **args, options=options)
+            if type(harmonics) is not int or harmonics < 1:
+                raise ValueError('HB harmonics must be a positive integer')
+            spec['analyses'][0]['parameters'].update(HBHarm1=str(harmonics), maxharms=[str(harmonics)])
+        else:
+            spec = install_oscillator(spec, **args, offsets_hz=offsets, harmonics=harmonics)
+    errors = validate(spec)
+    if errors:
+        raise ValueError('\n'.join(errors))
+    return spec

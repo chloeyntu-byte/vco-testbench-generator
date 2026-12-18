@@ -1,7 +1,7 @@
 """Independent VCO testbench generator. Public imports load on demand."""
 from importlib import import_module
 
-__version__ = '1.1.0'
+__version__ = '1.2.0'
 
 _EXPORTS = {
     'isf': ('isf', None),
@@ -16,6 +16,7 @@ _EXPORTS = {
     'validate': ('spec', 'validate'),
     'from_design_lab': ('design_lab', 'from_design_lab'),
     'lc_hb_defaults': ('oscillator', 'lc_hb_defaults'),
+    'install_delivery': ('delivery', 'install_delivery'),
     'install_oscillator': ('oscillator', 'install_oscillator'),
     'plan_session_add': ('session', 'plan_session_add'),
     'materialize_session_add': ('session', 'materialize_session_add'),

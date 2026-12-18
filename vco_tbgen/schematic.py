@@ -1,5 +1,7 @@
 """Emit and verify owned OA fixture schematics, registers and config views."""
+from collections import Counter
 from pathlib import Path
+from .catalog import expand_bus
 from .native import sq, guard
 
 def symbol(lib,cell,ports):
@@ -58,7 +60,11 @@ def register_view(lib,width):
 def create_tb(spec,folder):
     lib=spec['maestro']['lib'];cell=spec['maestro']['cell'];lp=spec['library_path']
     b=(Path(__file__).resolve().parent/'resources/connectivity.il').read_text()+'\nsimulator(\'spectre)\n'
-    b+='unless(ddGetObj('+sq(lib)+') '+guard('ddCreateLib('+sq(lib)+' '+sq(lp)+')','create library failed')+')\n'
+    from .transaction import work_library_request
+    if work_library_request(spec):
+        b += guard('ddGetObj('+sq(lib)+')', 'Work library is unavailable in cds.lib')
+    else:
+        b+='unless(ddGetObj('+sq(lib)+') '+guard('ddCreateLib('+sq(lib)+' '+sq(lp)+')','create library failed')+')\n'
     b+='unless(equal(ddGetObj('+sq(lib)+')~>readPath '+sq(str(Path(lp).resolve()))+') error("Target library path mismatch"))\n'
     b+='when(ddGetObj('+sq(lib)+' '+sq(cell)+') error("Refusing existing TB cell"))\n'
     for width in sorted(set(r['width'] for r in spec.get('registers',[]))):b+=register_view(lib,width)
@@ -69,12 +75,19 @@ def create_tb(spec,folder):
         x=(counter%5)*10;y=-(counter//5)*max(12,len(spec['ports'])*.6);counter+=1
         b+='master=dbOpenCellViewByType('+sq(ml)+' '+sq(mc)+' '+sq(mv)+' "" "r")\n'+guard('master','missing master '+mc)
         b+='i=dbCreateInst(cv master '+sq(name)+' list('+str(x)+' '+str(y)+') "R0")\n'+guard('i','instance create failed')
+        if name == 'DUT' and work_library_request(spec):
+            expected_terms = 'list(' + ' '.join(sq(term) for term in nets) + ')'
+            b += guard('length(master~>terminals)=='+str(len(nets))+
+                       ' && forall(term master~>terminals member(term~>name '+expected_terms+'))',
+                       'Existing DUT symbol ports differ from the request')
         for term,net in nets.items():
             net='gnd!' if net in ['0','gnd!'] else net
             b+='vcoStub(cv i '+sq(term)+' '+sq(net)+')\n';expected.append([name,term,net])
         for key,value in props.items():b+='dbReplaceProp(i '+sq(key)+' "string" '+sq(value)+')\n'
     nets={p['name']:p['net'] for p in spec['ports']}
     for p in spec.get('probes',[]):nets[p['dut_port']]=p['internal_net']
+    for bus, members in spec.get('source', {}).get('port_buses', {}).items():
+        nets[bus] = ','.join(nets.pop(member) for member in members)
     dut=spec['dut'];instance(dut['lib'],dut['cell'],'symbol','DUT',nets,{})
     for src in spec.get('supplies',[])+spec.get('controls',[]):
         is_current=src.get('kind')=='current'
@@ -97,11 +110,19 @@ def create_tb(spec,folder):
 
 def verify_connectivity(folder, expected):
     actual = [row.split('\t') for row in (Path(folder) / 'connectivity.tsv').read_text().splitlines()]
-    for row in expected:
-        if row not in actual:
-            raise RuntimeError('connectivity mismatch: ' + repr(row))
-    if len(actual) != len(expected):
-        raise RuntimeError('unexpected connected terminal count')
+    def bit_connections(rows):
+        for instance, terminal, net in rows:
+            terminals = expand_bus(terminal)
+            nets = [member for segment in net.split(',') for member in expand_bus(segment)]
+            if len(terminals) != len(nets):
+                raise RuntimeError('Unexpected bus connection: ' + repr((instance, terminal, net)))
+            for term_bit, net_bit in zip(terminals, nets):
+                yield instance, term_bit, net_bit
+
+    want, found = Counter(bit_connections(expected)), Counter(bit_connections(actual))
+    if want != found:
+        raise RuntimeError('Connectivity mismatch. Missing: ' + repr(list(want - found))
+                           + '; unexpected: ' + repr(list(found - want)))
 
 
 def prepare_fixture(spec, folder):
@@ -117,11 +138,11 @@ def prepare_fixture(spec, folder):
 def materialize_fixture(spec, extra, folder):
     from .native import execute
     from .spec import digest
-    from .transaction import _save, _target
+    from .transaction import _save, _target, work_library_request
 
     body, expected = prepare_fixture(spec, folder)
     receipt = execute(body, folder/'native', spec['cds_lib'], spec['maestro']['lib'],
-                      spec['library_path'], spec.get('runtime'), locked=True)
+                      None if work_library_request(spec) else spec['library_path'], spec.get('runtime'), locked=True)
     verify_connectivity(folder, expected)
     cell = _target(spec).parent
     result = dict(schema='vco-tbgen.materialized.v1', status='fixture_ready',

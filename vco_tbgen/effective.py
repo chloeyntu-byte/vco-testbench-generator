@@ -67,6 +67,7 @@ def variables(parent):
     return {(v.text or '').strip():v.findtext('value','').strip() for v in parent.findall('./vars/var')}
 
 
+
 def saved_corner_models(active, corner):
     """Read the IC618 global model group without changing its native settings."""
     references=corner.findall('modelgroupname')
@@ -121,7 +122,6 @@ def reported_corner_models(value):
         path,section=match.groups()
         models.append([os.path.realpath(path),section])
     return sorted(models)
-
 
 def effective_spec(spec,setup):
     """Called under the library transaction lock, before modifying/running setup."""
@@ -220,12 +220,26 @@ def expected_conditions(spec):
                 if isinstance(value,str) and not re.search(r'\s|:|\[|\]',value):continue
                 raise ValueError('unsupported variable/sweep condition: '+key+'='+str(value))
         if any(not vals for vals in dimensions.values()):raise ValueError('empty sweep axis')
+        # IC618 runs a corner whose own variables hold several values as
+        # sub-corners named <corner>_<index> (verified 2026-11-18, L-e PUSH/TEMP).
+        # Test/global sweeps keep the corner name. Values still decide identity.
+        own=[k for k in c.get('variables',{}) if len(dimensions.get(k,()))>1]
+        count=1
+        for vals in dimensions.values():count*=len(vals)
         for coordinates in itertools.product(*dimensions.values()):
-            row={'corner':c['name'],'variables':dict(zip(dimensions,coordinates))}
+            row={'corner':c['name'],'variables':dict(zip(dimensions,coordinates)),
+                 'expanded_count':count if own else 0}
             if c.get('models'):
                 row['models']=c['models']
             rows.append(row)
     return rows
+
+
+def corner_matches(actual,condition):
+    if actual==condition['corner']:return True
+    count=condition.get('expanded_count',0)
+    prefix=condition['corner']+'_'
+    return bool(count) and actual.startswith(prefix) and actual[len(prefix):].isdigit() and int(actual[len(prefix):])<count
 
 
 def verify_coverage(points,expected,test):
@@ -235,7 +249,7 @@ def verify_coverage(points,expected,test):
         found=None
         for index in unmatched:
             condition=expected[index]
-            if p['test']!=test or p['corner']!=condition['corner']:continue
+            if p['test']!=test or not corner_matches(p['corner'],condition):continue
             if condition.get('models') and reported_corner_models(p['variables'].get('corModelSpec'))!=condition['models']:
                 continue
             try:

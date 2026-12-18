@@ -40,7 +40,7 @@ def classify_ports(descriptor):
     rows=[];groups={}
     for p in descriptor.get('ports',[]):
         name=p['name'];n=name.upper().rstrip('!');role='unknown'
-        if re.fullmatch(r'(VDD|VDDA|VDDD|AVDD|DVDD|VCC)(_[A-Z0-9]+)?',n):role='supply'
+        if re.fullmatch(r'(VDD|VDDA|VDDB|VDDD|AVDD|DVDD|VCC)(_[A-Z0-9]+)?',n):role='supply'
         elif re.fullmatch(r'(VSS|VSSA|VSSD|AVSS|DVSS|GND|0)(_[A-Z0-9]+)?',n):role='ground'
         elif re.fullmatch(r'(OUTP|OP|VOP|.*_P|.*\+)',n):role='output_p'
         elif re.fullmatch(r'(OUTN|ON|VON|.*_N|.*-)',n):role='output_n'
@@ -49,7 +49,7 @@ def classify_ports(descriptor):
         elif len(expand_bus(name))>1:role='register'
         m=re.fullmatch(r'(.*?)(?:_?[Bb]|_?[Cc][Oo][Dd][Ee])(\d+)',name)
         if m:groups.setdefault(m.group(1),[]).append((int(m.group(2)),name));role='register'
-        rows.append(dict(p,suggested_role=role,requires_confirmation=True))
+        rows.append(dict(p,members=expand_bus(name),suggested_role=role,requires_confirmation=True))
     registers=[]
     for key,members in groups.items():
         bits=sorted(members)

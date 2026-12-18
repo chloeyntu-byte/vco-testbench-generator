@@ -26,7 +26,7 @@
       ]
     },
     "completeness": {
-      "enum": ["L-b", "L-c", "L-d"]
+      "enum": ["L-b", "L-c", "L-d", "L-e"]
     },
     "workspace": {
       "type": "string",
@@ -523,6 +523,7 @@
       "required": [],
       "additionalProperties": false
     },
+    "delivery": {"type": "object", "additionalProperties": true},
     "source": {
       "type": "object",
       "additionalProperties": true

@@ -3,20 +3,24 @@ import json
 from pathlib import Path
 import sys
 import traceback
-from .transaction import _save
+from .transaction import _save, replace_cell, work_library_lock
 
 def main():
     request=json.loads(Path(sys.argv[1]).read_text());folder=Path(request['folder'])
     try:
         if request['action']=='materialize':
             from .maestro import _materialize
-            value=_materialize(request['spec'],request['extra'],folder)
+            with work_library_lock(request['spec']):
+                with replace_cell(request['spec'], request['extra'], folder) as backup:
+                    value=_materialize(request['spec'],request['extra'],folder, cell_backup=backup)
         elif request['action']=='fixture':
             from .schematic import materialize_fixture
-            value=materialize_fixture(request['spec'],request['extra'],folder)
+            with work_library_lock(request['spec']):
+                value=materialize_fixture(request['spec'],request['extra'],folder)
         elif request['action']=='run':
             from .runner import execute_run
-            value=execute_run(request['spec'],request['extra'],folder)
+            with work_library_lock(request['spec']):
+                value=execute_run(request['spec'],request['extra'],folder)
         else:raise ValueError('invalid worker action')
         code=0
     except Exception as e:

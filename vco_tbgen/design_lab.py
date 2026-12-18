@@ -1,4 +1,4 @@
-"""Read-only adapter for Design Lab projects and exported DUT metadata."""
+"""Read-only Design Lab adapter. DUT export remains owned by Design Lab native.py."""
 import hashlib
 import json
 import os
@@ -10,14 +10,18 @@ from .catalog import classify_ports
 from .oscillator import lc_hb_defaults
 
 
-def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,design_lab_root=None, completeness=None):
+def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,design_lab_root=None, completeness=None, delivery=None):
     """Consume generated manifest/graph/binding/registers plus an exported DUT LCV.
 
     A project input is generated into this owned workspace using an explicitly
     selected Design Lab checkout. The supplied DUT must match that project.
+    ``delivery`` holds the L-e options (codes, LUT, pushing/temperature codes,
+    supply values, temperatures, offsets, per-code frequency hints).
     """
-    if completeness not in (None, 'L-b', 'L-c'):
-        raise ValueError('Design Lab fixture spec accepts L-b or L-c. Use the DUT export for L-a and ISF Explorer for L-d.')
+    if completeness not in (None, 'L-b', 'L-c', 'L-e'):
+        raise ValueError('Design Lab fixture spec accepts L-b, L-c or L-e. Use the DUT export for L-a and ISF Explorer for L-d.')
+    if delivery is not None and completeness != 'L-e':
+        raise ValueError('delivery options belong to L-e')
     project=generated_dir if isinstance(generated_dir,dict) else None
     generated=Path(generated_dir).resolve() if project is None else None
     if project is not None or generated.is_file():
@@ -73,6 +77,9 @@ def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,d
     if completeness == 'L-c':
         from .oscillator import install_oscillator
         return install_oscillator(spec, frequency=str(frequency)+'G', positive='/OUTP', negative='/OUTN')
+    if completeness == 'L-e':
+        from .delivery import install_delivery
+        return install_delivery(spec, frequency=str(frequency)+'G', positive='/OUTP', negative='/OUTN', options=delivery)
 
     # Compatibility for callers of the original factory without a level.
     from .isf import analysis_bundle, install_bundle

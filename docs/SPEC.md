@@ -10,6 +10,7 @@ VCO TB Generator prepares LC VCO fixtures and Maestro tests from an exported DUT
 | L-b | `from_design_lab(..., completeness="L-b")` or an explicit v1 spec with `completeness: "L-b"`. | `fixture_ready`, schematic and config paths, and terminal connectivity evidence. The generated cell has no Maestro setup. |
 | L-c | `from_design_lab(..., completeness="L-c")` or `install_oscillator(spec, frequency=..., positive=..., negative=...)`. | `prepared`, fixture plus HB/HBNOISE and qualified `VCO_` scalar outputs. Call `run` to solve. |
 | L-d | ISF Explorer calls `vco_tbgen.isf`, then passes the frozen v1 spec to `materialize` or `materialize_session_add`. | `prepared` for a new/offline test, or an open-session transaction receipt. HB/HBNOISE/HBXF plus ISF measurements. |
+| L-e | `from-design-lab --level L-e [--delivery OPTIONS.json]` | L-c plus delivery metrics and independent code, supply and temperature corners. |
 
 The `dut-only` JSON keys are `dut`, `cds_lib`, `workspace`, and optional `runtime`. The `from-design-lab` JSON keys are `generated_dir`, `dut`, `workspace`, `cds_lib`, `library_path`, `maestro`, and optional `design_lab_root`. Pass `--level L-b` or `--level L-c` to that command. `plan` and `materialize` accept `--level` to check or set the explicit fixture level of a complete spec. To prepare L-d, use ISF Explorer to bind the device. For an existing closed or open setup use an L-d spec in `add_test_to_existing` mode. `run` accepts a prepared Maestro test.
 
@@ -31,6 +32,8 @@ An L-d request requires a selected device occurrence and proof of its terminals.
 
 The package loads its public operations on demand. The original `vco_tbgen.api`, `bundle`, `injection` and native emitter import paths remain available. Legacy unlevelled v1 specs keep their materialization behavior. The original `from_design_lab` call without a level still produces its historical full analysis bundle. New callers supply a level. Authoring PSS, PNOISE and transient analyses is no longer supported because neither consumer uses this feature. Copied Maestro tests preserve these and other inherited analyses. DC remains supported for fixture and grid checks.
 
+[Work-library requests](TB_REQUEST.md) are converted into this fixture spec.
+
 ## Fixture spec v1
 
 The JSON schema is shipped at `vco_tbgen/resources/tb-spec-v1.schema.json`. Python validates the used Draft-07 subset and adds semantic checks. The schema version and spec hash travel in artifacts.
@@ -38,7 +41,7 @@ The JSON schema is shipped at `vco_tbgen/resources/tb-spec-v1.schema.json`. Pyth
 | Field | Contract |
 | --- | --- |
 | `mode` | `create_new` or `add_test_to_existing` |
-| `workspace`, `cds_lib`, `library_path` | Absolute paths. Target library resides inside the owned workspace and its directory name matches `maestro.lib`. Workers create a private cds.lib overlay. |
+| `workspace`, `cds_lib`, `library_path` | Absolute paths. Work-library requests use the mapped directory directly. Legacy specs use a private library inside the owned workspace with a directory name matching `maestro.lib`. |
 | `dut`, `maestro` | Explicit OA lib/cell/view. The TB uses the DUT symbol and binds the declared DUT view in config. A copied test names both the source and new test. |
 | `ports` | Name, net, direction and an explicit role. Unresolved roles and missing drivers for required inputs block creation. A designation as external is explicit. |
 | `supplies`, `controls` | AnalogLib DC sources. Voltage/current controls and values may refer to declared design variables. |
@@ -66,6 +69,26 @@ The required HBXF output is a complex V/A family. It retains the native harmonic
 The optional command wrapper can hold a library lock and simulator slot for the full transaction, from backup through verification. Without a wrapper, schedule transactions against the same library serially. The worker checks for existing OA locks and native session read-only state. An entire setup backup omits locks and result payloads. The new test is made with native `maeCreateTest(?sourceTest ...)`. IC618 normalizes parts of the old tests when saving, so the qualified setupdb v6/statedb v5 serializer inserts only the native new test fragments into the preserved baseline. The worker reopens the result and checks old test getters, global/corner/sweep/history data and test state fingerprints. Failed writes restore the captured baseline while it is safe to do so.
 
 The live path uses `plan_session_add(spec, context)` and `materialize_session_add(plan, context)`. The versioned context identifies the exact `session`, `window_id`, `setup_handle`, `lcv`, `dirty`, `save_policy`, disk `revision`, and context `generation`. The plugin captures these with the native window/session/setup getters and `maeIsSetupModified`. The emitted SKILL runs inside that window after confirmation and checks the same identity, library path and revision. Dirty `reject` stops before mutation. Dirty `save` persists the user's pending changes first, then takes the rollback baseline. Failure restores via `maeLoadSetupState` and verifies the original setup again. The transaction keeps the session open. A batch test may use `private_batch=true` and a null window ID with `TBGEN_NATIVE=1`. Logical comparison covers the full old settings and allows only IC618 cache normalization and expected registration of the new test.
+
+## L-e delivery test
+
+L-e is the test a delivered VCO is accepted on. It keeps every L-c measurement and expression and never changes L-c or L-d. `vco_tbgen.delivery` owns it.
+
+**Outputs** (all scalar, all required and qualified per point like L-c): `VCO_HB_F0_Hz`, `VCO_HB_DIFF_PEAK_V`, `VCO_HB_DIFF_VPP_V` (2× differential peak), `VCO_HB_P_PEAK_V` / `VCO_HB_N_PEAK_V` (single-ended fundamental), `VCO_HB_P_DC_V` / `VCO_HB_N_DC_V` (output DC = common mode), `VCO_HB_H2_RATIO` / `VCO_HB_H3_RATIO` (differential k·f0 over f0), `VCO_HB_SE_H2_RATIO` (positive output 2f over f0), `VCO_HB_CM_H2_V` (common-mode 2f amplitude, the 2f return of class-B/Murphy cores), `VCO_HB_<SRC>_IDC_A` / `VCO_HB_<SRC>_PDC_W` per supply and `VCO_HB_PDC_TOTAL_W`, `VCO_HBNOISE_PN_<offset>Hz_dBc_Hz` and `VCO_HBNOISE_FOM_<offset>Hz_dB` at every offset (default 10 k, 100 k, 1 M, 10 M), and `VCO_CODE_<CODE_VARIABLE>` echoing each register code. Units and definitions are those of `output_templates`.
+
+**Corners.** Each corner holds only `vars`, the qualified native corner format, and the corners are independent, so the point count is a sum, not a product:
+
+| Corner | Variables | Use |
+| --- | --- | --- |
+| `CODE_<n>` for each selected main code (default all) | main code, the other registers from the LUT, optional `VCO_F_GUESS` | per-code f, power, PN/FoM, swing, harmonics; step, Kvco, monotonicity |
+| `PUSH_<n>` for each push code (default 0, mid, max) | code variables plus the supply variable as a list (default nominal × 0.95/1/1.05) | pushing df/dVDD |
+| `TEMP_<n>` for each temperature code (default 0, mid, max) | code variables plus `temperature` as a list (default −40/27/125 °C) | drift df/dT |
+
+The nominal corner is disabled as for any corner list. Sweeps are rejected in L-e because a test sweep would multiply every corner.
+
+**Options** (`delivery` object, all optional): `main_register` (default `main` or the first register), `codes` (`"all"` or a list), `lut` (`{"<main>": {"aux": n}}` or a list of rows with `main`; registers missing from a row keep their test default), `push_codes`, `temp_codes` (lists, may be empty), `vdd_variable` (default `VDD`), `vdd_values` or `vdd_factors`, `temperatures_c`, `offsets_hz`, and `frequency_hints_hz` (`{"<code>": Hz}`). With hints the HB fundamental becomes the design variable `VCO_F_GUESS`, set per corner by linear interpolation between the given codes, so every code starts its two-tier HB near its own frequency. The normalized options are sealed in `spec.delivery` (`vco-tbgen.delivery.v1`). Validation rebuilds the corners from it and rejects edited corners, sweeps, add mode and missing delivery outputs.
+
+Use `delivery-summary` to report code steps, tuning direction, supply pushing and temperature drift from qualified points.
 
 ## Run and evidence
 

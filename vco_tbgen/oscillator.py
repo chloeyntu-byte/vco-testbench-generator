@@ -24,7 +24,7 @@ def relative_sweep(positive, negative, offsets, sidebands):
                 useDiscrete=True, values=[str(value) for value in offsets])
 
 
-def install_oscillator(spec, *, frequency, positive, negative, offsets_hz=(10000.,), sidebands=15):
+def install_oscillator(spec, *, frequency, positive, negative, offsets_hz=(10000.,), sidebands=15, harmonics=15):
     """Install the Design Lab oscillator test and scalar measurement contract."""
     from .output_templates import oscillator_outputs
 
@@ -38,6 +38,9 @@ def install_oscillator(spec, *, frequency, positive, negative, offsets_hz=(10000
     if positive == negative or '/' in (positive, negative):
         raise ValueError('Select two distinct oscillator output nets')
     hb = lc_hb_defaults(frequency, p=positive, n=negative)
+    if type(harmonics) is not int or harmonics < 1:
+        raise ValueError('HB harmonics must be a positive integer')
+    hb.update(HBHarm1=str(harmonics), maxharms=[str(harmonics)])
     native_offsets = offsets if len(offsets) > 1 else [offsets[0], offsets[0]*2]
     noise = relative_sweep(positive, negative, native_offsets, sidebands)
     noise.update(noisetype='timeaverage', noiseout=['pm'])

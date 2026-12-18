@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from . import native
 from .native import sq, sl, pairs, guard
 from .spec import digest
-from .transaction import _save, _target, check_unlocked
+from .transaction import _save, _target, check_unlocked, work_library_request
 
 def _canon(element):
     return [element.tag,sorted(element.attrib.items()),(element.text or '').strip(),[_canon(c) for c in element]]
@@ -36,6 +36,11 @@ def open_setup(spec,mode='a'):
     return b
 
 
+def _initial_conditions_path(spec, folder):
+    root = Path(folder) if folder and work_library_request(spec) else Path(spec['workspace'])
+    return root / 'initial_conditions.scs'
+
+
 def test_setup(spec, folder=None):
     m=spec['maestro'];t=sq(m['test']);b=open_setup(spec)
     b+='tbgenOriginalTests=maeGetSetup(?session s) tbgenEnabledTests=maeGetSetup(?enabled t ?session s)\n'
@@ -46,7 +51,7 @@ def test_setup(spec, folder=None):
         env={'controlMode':'batch','analysisOrder':[a['kind'] for a in spec['analyses']],'modelFiles':[[r['path'],r.get('section','')] for r in spec.get('models',[])]}
         if spec.get('initial_conditions'):
             # Explicit Spectre IC statements, native definitionFiles support verified separately.
-            env['stimulusFile']=[str(Path(spec['workspace'])/'initial_conditions.scs')]
+            env['stimulusFile']=[str(_initial_conditions_path(spec, folder))]
         b+=guard('maeSetEnvOption('+t+' ?options '+pairs(env)+' ?session s)','set environment failed')
         variables=dict(spec.get('variables',{}))
         for sw in spec.get('sweeps',[]):
@@ -86,7 +91,7 @@ def test_setup(spec, folder=None):
     return b
 
 
-def _materialize(spec,extra,folder):
+def _materialize(spec,extra,folder,*,cell_backup=None):
     level = spec.get('completeness')
     setup=_target(spec);existing=spec['mode']=='add_test_to_existing';before=None;backup=None
     if existing:
@@ -107,7 +112,7 @@ def _materialize(spec,extra,folder):
         from .schematic import prepare_fixture
         body,expected=prepare_fixture(spec,folder)
         if spec.get('initial_conditions'):
-            ic=Path(spec['workspace'])/'initial_conditions.scs'
+            ic=_initial_conditions_path(spec, folder)
             content='simulator lang=spectre\nic '+' '.join(k+'='+str(v) for k,v in spec['initial_conditions'].items())+'\n'
             if ic.exists() and ic.read_text()!=content:raise FileExistsError(str(ic))
             if not ic.exists():ic.write_text(content)
@@ -120,11 +125,20 @@ def _materialize(spec,extra,folder):
         capture = native_snapshot_body(backup, folder / 'original-native-before.txt')
         setup_body = setup_body.replace('tbgenOriginalTests=', capture + 'tbgenOriginalTests=', 1)
     body += setup_body
+    in_work_library = work_library_request(spec)
+    if in_work_library:
+        lcv = sq(spec['maestro']['lib']) + ' ' + sq(spec['maestro']['cell'])
+        body += 'o=outfile('+sq(folder/'views.tsv')+')\n'
+        body += 'foreach(view ddGetObj('+lcv+')~>views fprintf(o "%s\\n" view~>name)) close(o)\n'
     receipt = native.execute(body, folder / 'native', spec['cds_lib'], spec['maestro']['lib'],
-                             spec['library_path'], spec.get('runtime'), locked=True)
+                             None if in_work_library else spec['library_path'], spec.get('runtime'), locked=True)
     if not existing:
         from .schematic import verify_connectivity
         verify_connectivity(folder, expected)
+    if in_work_library:
+        views = (folder/'views.tsv').read_text().splitlines()
+        if set(views) != {'schematic', 'config', 'maestro'}:
+            raise RuntimeError('Expected schematic, config and maestro in the TB cell: ' + repr(views))
     preservation=None
     if before is not None:
         from .preservation import preserve_original,native_snapshot_body
@@ -149,4 +163,6 @@ def _materialize(spec,extra,folder):
         result['completeness'] = level
     if not existing:
         result.update(schematic_dir=str(setup.parent / 'schematic'), config_dir=str(setup.parent / 'config'))
+    if in_work_library:
+        result.update(views=sorted(views), cell_backup=cell_backup)
     _save(folder/'materialized.json',result);return result

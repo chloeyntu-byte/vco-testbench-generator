@@ -257,7 +257,9 @@ def execute_run(spec,extra,folder):
         backup=Path(str(setup)+'.bak-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
         shutil.copytree(setup,backup,ignore=shutil.ignore_patterns('*.cdslck*','*.oa-lock*','results'))
         _save(folder/'rollback.json',{'setup':str(setup),'backup':str(backup)})
-    receipt=native.execute(run_script(effective,folder),folder/'native',spec['cds_lib'],spec['maestro']['lib'],spec['library_path'],spec.get('runtime'),locked=True)
+    from .transaction import work_library_request
+    overlay = None if work_library_request(spec) else spec['library_path']
+    receipt=native.execute(run_script(effective,folder),folder/'native',spec['cds_lib'],spec['maestro']['lib'],overlay,spec.get('runtime'),locked=True)
     if backup is not None:
         from .preservation import preserve_run_settings
         from .maestro import setup_snapshot

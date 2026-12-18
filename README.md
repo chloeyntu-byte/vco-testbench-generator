@@ -16,7 +16,7 @@ Generate a Virtuoso testbench and Maestro analysis setup for an LC VCO.
 
 ## Requirements
 
-The Python 3.11+ CLI and API can validate and plan a request offline. Native operations require your own licensed Virtuoso IC6.1.8-class and Spectre installation, matching PDK, and OA library mapping. The package has no GUI or third-party Python runtime dependencies.
+The Python 3.11+ CLI and API can validate and plan a request offline. Native operations require your own licensed Virtuoso IC6.1.8-class and Spectre installation, matching PDK, and OA library mapping. The editor uses Tkinter. The package has no third-party Python runtime dependencies.
 
 Existing IC6.1.8 setups can inherit saved global model-group corners. The
 generator qualifies reported model files and sections alongside the sweep
@@ -39,6 +39,10 @@ Provide the DUT's OA identity, a `cds.lib` mapping, an owned workspace, and your
 
 Use an exported Design Lab project, a saved Maestro test or a new fixture around a selected DUT cell. The [API guide](docs/API.md) describes all three entry modes and an optional command wrapper for site locks or scheduling.
 
+Open a Studio request with `vco-tbgen ui --request REQUEST.json`. Review the DUT interface, edit
+the operating point and generate all three views in one work-library cell. See the
+[work-library request contract](docs/TB_REQUEST.md).
+
 ## CLI
 
 | Command | Input and result |
@@ -47,7 +51,9 @@ Use an exported Design Lab project, a saved Maestro test or a new fixture around
 | `describe --cds-lib PATH --lib LIB --cell CELL` | Native symbol terminals |
 | `classify DESCRIPTOR.json` | Offline port role and bus suggestions |
 | `dut-only REQUEST.json` | L-a native DUT readback |
-| `from-design-lab REQUEST.json --level L-b` | Fixture spec from an export or project. Use `L-c` for oscillator analyses. |
+| `ui [--request REQUEST.json]` | Edit a work-library request and generate L-c |
+| `from-design-lab REQUEST.json --level L-c` | Create a spec from a work-library request, export or project. L-b creates the fixture alone. L-e adds delivery metrics and corners. |
+| `delivery-summary RUN.json --spec SPEC.json` | Summarize L-e code, supply and temperature points |
 | `plan SPEC.json` | Offline validation, operations and spec hash |
 | `materialize SPEC.json --plan PLAN.json` | Native schematic/config or Maestro setup |
 | `run MATERIALIZED.json` | Run the named saved Maestro test |
