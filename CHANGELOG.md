@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- Use `vco_decimal_register_wN` in new fixtures for every register width from 1 to 30.
+- Keep existing testbenches and copied Maestro tests compatible with their saved register cell names.
+
 ## 1.2.0
 
 - Add the Tk editor and Studio work-library request. Generate the schematic, config and Maestro test in one cell.

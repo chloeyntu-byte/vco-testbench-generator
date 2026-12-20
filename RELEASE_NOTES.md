@@ -1,11 +1,6 @@
-# VCO TB Generator 1.2.0
+# VCO TB Generator 1.2.1
 
-- **Editor.** `vco-tbgen ui --request REQUEST.json` opens a Studio work-library request: review the DUT ports and
-  roles, set the operating point (supplies, bias, temperature, default codes), HB / noise settings and optional
-  corners, then **Generate TB** writes the schematic, config and Maestro test into one cell of the same work library.
-  Existing cells are protected; replacing one needs a confirmation and keeps a backup.
-- **Work-library request** `vco.tb-request.v1` ([contract](docs/TB_REQUEST.md)); bus DUT terminals such as
-  `MAIN<3:0>` are expanded for role assignment and kept as OA buses.
-- **L-e delivery test** with per-code corners, supply pushing and temperature drift, and `delivery-summary`.
+- New testbenches use `vco_decimal_register_wN` for every supported width (1–30), including `vco_decimal_register_w4`.
+- Existing testbenches and Maestro setups continue to use their original register cells. The register interface, bit order and behavior are unchanged.
 
-See [CHANGELOG.md](CHANGELOG.md).
+See the [cell name mapping](docs/SPEC.md#fixture-spec-v1) and [changelog](CHANGELOG.md).

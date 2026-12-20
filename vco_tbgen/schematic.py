@@ -17,7 +17,8 @@ def symbol(lib,cell,ports):
     return b
 
 
-def register_cell(width):return 'isf_decimal_register' if width==4 else 'isf_decimal_register_w'+str(width)
+def register_cell(width):
+    return f'vco_decimal_register_w{width}'
 
 def register_source(width):
     # WIDTH is elaborated in the view identity, avoiding a misleading variable-width OA symbol.

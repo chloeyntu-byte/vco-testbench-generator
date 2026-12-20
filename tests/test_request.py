@@ -47,6 +47,8 @@ class RequestTests(unittest.TestCase):
             self.assertIn('VCO_HB_CORE_SRC_PDC_W', {row['name'] for row in spec['outputs']})
             body, wired = create_tb(spec, root)
             self.assertIn('"taps<0:1>" "taps<0>,taps<1>"', body)
+            self.assertIn('"vco_decimal_register_w2" "symbol" "" "r"', body)
+            self.assertIn(['Digital', 'bits<1:0>', 'taps<0>,taps<1>'], wired)
             self.assertNotIn('ddCreateLib', body)
             self.assertIn(['DUT', 'returnX', 'gnd!'], wired)
             (root/'connectivity.tsv').write_text(''.join('\t'.join(row) + '\n' for row in wired).replace(

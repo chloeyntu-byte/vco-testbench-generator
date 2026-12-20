@@ -54,7 +54,16 @@ The JSON schema is shipped at `vco_tbgen/resources/tb-spec-v1.schema.json`. Pyth
 | `required` | `vco-tbgen.required.v1` with analysis names, named outputs of kind scalar/waveform, and required save signal names. |
 | `source` | Generated artifact paths, provenance and hashes. |
 
-`plan` yields keep/add/ask operations and the hash of the complete input. Materialization recomputes the plan. An existing cell, stale plan or unresolved ask blocks the write. Port grading uses real symbol terminals, and expands ascending and descending buses without changing the source descriptor. The decimal-to-binary cell is `isf_decimal_register` for four bits and `isf_decimal_register_wN` for other widths. Each view has a fixed interface. Its output is `(((DEC_CODE >> i) & 1) ^ INVERT) * V(vdd,vss)` relative to vss.
+`plan` yields keep/add/ask operations and the hash of the complete input. Materialization recomputes the plan. An existing cell, stale plan or unresolved ask blocks the write. Port grading uses real symbol terminals, and expands ascending and descending buses without changing the source descriptor.
+
+New fixtures use the decimal-to-binary Verilog-A cell `vco_decimal_register_wN` for every supported width (1–30). Each width has a fixed interface. Bit `i` outputs `(((DEC_CODE >> i) & 1) ^ INVERT) * V(vdd,vss)` relative to `vss`.
+
+| Width | Cell in existing fixtures | Cell in new fixtures |
+| --- | --- | --- |
+| 4 | `isf_decimal_register` | `vco_decimal_register_w4` |
+| 1–3, 5–30 | `isf_decimal_register_wN` | `vco_decimal_register_wN` |
+
+Existing schematics and copied Maestro tests continue to resolve their saved cell references in the original library. Keep those legacy cells while any fixture references them. Both names can coexist in a library, and the v1 spec needs no migration.
 
 ## Maestro and ISF
 

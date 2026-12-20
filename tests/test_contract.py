@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from vco_tbgen import plan, validate, classify_ports, materialize
 from vco_tbgen.spec import expand_bus
-from vco_tbgen.native import sq, sl, create_tb, test_setup, register_source
+from vco_tbgen.native import sq, sl, create_tb, test_setup, register_cell, register_source
 from vco_tbgen.api import check_unlocked, setup_snapshot, _target
 from vco_tbgen.runner import read_points, verify_point, run_script
 
@@ -76,6 +76,12 @@ class Contract(unittest.TestCase):
    p=Path(tmp);(p/'test_states').mkdir();(p/'maestro.sdb').write_text('<setupdb><active><tests><test>A<vars/></test></tests></active></setupdb>');(p/'active.state').write_text('<statedb><Test Name="A"><x>1</x></Test></statedb>')
    before=setup_snapshot(p);(p/'active.state').write_text('<statedb><Test Name="A"><x>2</x></Test></statedb>')
    self.assertNotEqual(before['active.state'],setup_snapshot(p)['active.state'])
+ def test_register_names_for_all_supported_widths(self):
+  for width in range(1, 31):
+   with self.subTest(width=width):
+    name=f'vco_decimal_register_w{width}'
+    self.assertEqual(register_cell(width),name)
+    self.assertIn(f'module {name}(bits,vdd,vss);',register_source(width))
  def test_va_validates_before_shift(self):
   text=register_source(4);self.assertIn('$fatal',text);self.assertIn('*V(vdd,vss)',text);self.assertIn('DEC_CODE>=16',text)
  def test_script_snapshot(self):
