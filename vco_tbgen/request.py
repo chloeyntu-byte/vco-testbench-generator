@@ -19,6 +19,35 @@ def finite(value, field):
     return value
 
 
+def driven_nets(request):
+    """Fixture nets a source can drive: DUT port nets and register rails."""
+    nets = {port['net'] for port in request.get('ports', [])}
+    for register in request.get('registers', []):
+        nets.update((register.get('vdd'), register.get('vss')))
+    return nets
+
+
+def drop_unconnected_drivers(data):
+    """Remove supplies/controls whose positive net is not on the DUT (e.g. no VDC port).
+
+    The decision is generic, from the request's ports; returns the removed source names.
+    Variables only those sources used are removed as well.
+    """
+    nets = driven_nets(data)
+    removed = []
+    for category in ('supplies', 'controls'):
+        kept = []
+        for source in data.get(category, []):
+            (kept if source['positive'] in nets else removed).append(source)
+        data[category] = kept
+    used = {source['value'] for category in ('supplies', 'controls') for source in data[category]}
+    used.update(register['code_variable'] for register in data.get('registers', []))
+    for source in removed:
+        if source['value'] in data.get('variables', {}) and source['value'] not in used:
+            del data['variables'][source['value']]
+    return [source['name'] for source in removed]
+
+
 def to_spec(request, *, completeness='L-c'):
     if request.get('schema') != SCHEMA:
         raise ValueError('Expected ' + SCHEMA)
@@ -53,6 +82,7 @@ def to_spec(request, *, completeness='L-c'):
         # Ground follows the edited role. Keep the declared net for all other roles.
         if port['role'] == 'ground':
             port['net'] = '0'
+    dropped = drop_unconnected_drivers(data)
     supplies = data['supplies']
     saves = [save for src in supplies for save in (
         dict(name='/' + src['positive'], kind='net'),
@@ -60,6 +90,8 @@ def to_spec(request, *, completeness='L-c'):
     analysis = data['analysis']
     temperature = finite(data.get('temperature_c', 27), 'Temperature')
     source = {'kind': SCHEMA, 'port_buses': buses}
+    if dropped:
+        source['dropped_sources'] = dropped
     if data.get('lock_command'):
         source['lock_command'] = data['lock_command']
     spec = dict(schema='vco-tbgen.spec.v1', completeness='L-b', mode='create_new',

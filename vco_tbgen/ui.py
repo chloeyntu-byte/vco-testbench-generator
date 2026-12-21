@@ -1,15 +1,21 @@
 """RF-FIELDWORK editor for the work-library oscillator fixture."""
 import copy
+import errno
+import hashlib
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
+import socket
+import sys
+import tempfile
 from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import fieldwork_tk as fw
 from .completion import materialize
-from .request import ROLES, SCHEMA, finite, to_spec
+from .request import ROLES, SCHEMA, driven_nets, finite, to_spec
 from .spec import plan
 from .transaction import _target, cell_revision
 
@@ -78,6 +84,10 @@ class GeneratorWindow:
         self.frequency = self._entry(analysis, 0, 'Frequency guess (GHz)', '')
         self.harmonics = self._entry(analysis, 1, 'HB harmonics', '15')
         self.offsets = self._entry(analysis, 2, 'PN offsets (Hz, comma-separated)', '10000')
+        ttk.Label(analysis, text=FREQUENCY_HINT, style='Dim.TLabel', wraplength=330, justify='left').grid(
+            row=3, column=0, columnspan=2, sticky='w', pady=(8, 0))
+        self.loaded_analysis = None
+        self.pending = Queue()
         ttk.Label(corners, text='Optional corner list (JSON)').pack(anchor='w', pady=(0, 5))
         self.corners = tk.Text(corners, height=7, width=26, font='TkFixedFont', padx=6, pady=5)
         self.corners.pack(fill='both', expand=True)
@@ -120,10 +130,19 @@ class GeneratorWindow:
             except (ValueError, OSError, KeyError, TypeError) as error:
                 messagebox.showerror('Open TB request', str(error), parent=self.root)
 
-    def load_request(self, path):
+    def _analysis_fields(self):
+        return dict(frequency=self.frequency, harmonics=self.harmonics, offsets=self.offsets)
+
+    def load_request(self, path, *, keep_edits=False):
         request = json.loads(Path(path).read_text())
         if request.get('schema') != SCHEMA:
             raise ValueError('Expected ' + SCHEMA)
+        edited = {}
+        if keep_edits and self.loaded_analysis is not None:
+            # A field the designer changed stays, unless the new request changes its default.
+            edited = {name: variable.get() for name, variable in self._analysis_fields().items()
+                      if variable.get() != self.loaded_analysis[name]}
+        previous = self.loaded_analysis
         dut, target, analysis = (request[key] for key in ('dut', 'maestro', 'analysis'))
         self.identity.set('DUT  %s / %s  ·  %s + %s' %
                           (dut['lib'], dut['cell'], dut['view'], dut.get('symbol_view', 'symbol')))
@@ -132,6 +151,12 @@ class GeneratorWindow:
         self.frequency.set(str(float(analysis['frequency_hz']) / 1e9))
         self.harmonics.set(str(analysis.get('harmonics', 15)))
         self.offsets.set(', '.join(map(str, analysis.get('offsets_hz', [10000]))))
+        self.loaded_analysis = {name: variable.get() for name, variable in self._analysis_fields().items()}
+        kept = []
+        for name, value in edited.items():
+            if previous[name] == self.loaded_analysis[name]:
+                self._analysis_fields()[name].set(value)
+                kept.append(name)
         self.corners.delete('1.0', 'end')
         self.corners.insert('1.0', json.dumps(request.get('corners', []), indent=2))
 
@@ -146,8 +171,13 @@ class GeneratorWindow:
         names = {}
         self.source_values = {}
         row = 1
+        nets = driven_nets(request)
         for category in ('supplies', 'controls'):
             for index, entry in enumerate(request.get(category, [])):
+                if entry['positive'] not in nets:
+                    # No DUT port for this source (e.g. no VDC pin): the TB has no source.
+                    self._append('No DUT port %s: %s is not placed' % (entry['positive'], entry['name']))
+                    continue
                 unit = 'A' if entry.get('kind') == 'current' else 'V'
                 label = '%s (%s)' % (entry['positive'], unit)
                 value = entry['value']
@@ -159,12 +189,18 @@ class GeneratorWindow:
         codes = {reg['code_variable']: reg['name'] for reg in request.get('registers', [])}
         self.variables = {}
         for row, (name, value) in enumerate(request['variables'].items(), start=row):
+            if name not in names and name not in codes and any(
+                    entry['value'] == name and entry['positive'] not in nets
+                    for category in ('supplies', 'controls') for entry in request.get(category, [])):
+                continue
             label = (names[name] if name in names else
-                     codes[name].removeprefix('REG_') + ' default code' if name in codes else name)
+                     codes[name].removeprefix('REG_') + ' code (Maestro global)' if name in codes else name)
             self.variables[name] = self._entry(self.operating, row, label, value)
         self.request = request
         self.status.set('idle')
         self._append('Opened ' + str(path))
+        if kept:
+            self._append('Kept edited HB / Noise settings: ' + ', '.join(kept))
         self.generate_button.configure(state='normal')
 
     def _select_port(self, _event=None):
@@ -184,8 +220,8 @@ class GeneratorWindow:
         for index, port in enumerate(data['ports']):
             port['role'] = self.ports.set(str(index), 'role')
         codes = {row['code_variable'] for row in data.get('registers', [])}
-        data['variables'] = {name: (int(var.get()) if name in codes else float(var.get()))
-                             for name, var in self.variables.items()}
+        data['variables'].update({name: (int(var.get()) if name in codes else float(var.get()))
+                                  for name, var in self.variables.items()})
         for (category, index), entry in self.source_values.items():
             driver = data[category][index]
             driver['value'] = str(finite(float(entry.get()), driver['name']))
@@ -249,6 +285,8 @@ class GeneratorWindow:
             self._append('Receipt: ' + result['manifest_path'])
             if result.get('cell_backup'):
                 self._append('Original cell: ' + result['cell_backup'])
+            for move in result.get('history_backups', []):
+                self._append('Earlier Maestro results kept in ' + move['to'])
         else:
             self._failure(result.get('error', 'Generation did not complete'))
             if result.get('evidence'):
@@ -264,13 +302,129 @@ class GeneratorWindow:
         else:
             self.root.destroy()
 
+    def receive(self, message):
+        """Queue a request forwarded by a second launch (thread-safe)."""
+        self.pending.put(message)
+
+    def poll_inbox(self):
+        if not self.busy:
+            try:
+                message = self.pending.get_nowait()
+            except Empty:
+                message = None
+            if message is not None:
+                self.root.deiconify()
+                self.root.lift()
+                self.root.focus_force()
+                if message.get('request'):
+                    try:
+                        self.load_request(Path(message['request']), keep_edits=True)
+                    except (ValueError, OSError, KeyError, TypeError) as error:
+                        self._failure('Could not open ' + str(message['request']) + ': ' + str(error))
+        self.root.after(200, self.poll_inbox)
+
+
+FREQUENCY_HINT = ('The guess is for the default register codes (Maestro global variables). HB needs it near the '
+                  'oscillation: after changing a code in Maestro, update the hb fundamental guess too.')
+
+
+def inbox_path(display=None):
+    """Per-user, per-display socket of the open editor window."""
+    display = os.environ.get('DISPLAY', '') if display is None else display
+    key = hashlib.sha256(display.encode()).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / ('vco-tbgen-%d' % os.getuid()) / ('ui-' + key + '.sock')
+
+
+def forward(path, message, timeout=5.0):
+    """Hand a request to the running window. False when no window answers."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(str(path))
+            client.sendall(json.dumps(message).encode() + b'\n')
+            return client.recv(16).startswith(b'ok')
+    except OSError:
+        return False
+
+
+class Inbox:
+    """Unix socket that lets a second launch reuse the open window."""
+
+    def __init__(self, path, deliver):
+        self.path = Path(path)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.path.parent.stat().st_uid != os.getuid():
+            raise PermissionError('Socket folder is owned by another user: ' + str(self.path.parent))
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.server.bind(str(self.path))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE or forward(self.path, {}):
+                self.server.close()
+                raise
+            self.path.unlink()  # stale socket of a closed window
+            self.server.bind(str(self.path))
+        self.server.listen(4)
+        self.deliver = deliver
+        Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            with connection:
+                try:
+                    connection.settimeout(5)
+                    data = b''
+                    while not data.endswith(b'\n') and len(data) < 65536:
+                        chunk = connection.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                    message = json.loads(data or b'{}')
+                    if message:
+                        self.deliver(message)
+                    connection.sendall(b'ok\n')
+                except (OSError, ValueError):
+                    pass
+
+    def close(self):
+        try:
+            self.server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.server.close()
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+
 
 def launch(request_path=None):
+    single = os.environ.get('VCO_TBGEN_SINGLE_WINDOW', '1') != '0'
+    path = inbox_path()
+    message = {'request': str(Path(request_path).resolve())} if request_path else {'raise': True}
+    if single and len(str(path)) < 100 and forward(path, message):
+        print('Opened in the running VCO TB Generator window', file=sys.stderr)
+        return 0
     root = tk.Tk()
     try:
-        GeneratorWindow(root, request_path)
+        window = GeneratorWindow(root, request_path)
     except Exception:
         root.destroy()
         raise
-    root.mainloop()
+    inbox = None
+    if single and len(str(path)) < 100:
+        try:
+            inbox = Inbox(path, window.receive)
+        except OSError as error:
+            print('Single-window reuse is off: ' + str(error), file=sys.stderr)
+    window.poll_inbox()
+    try:
+        root.mainloop()
+    finally:
+        if inbox is not None:
+            inbox.close()
     return 0

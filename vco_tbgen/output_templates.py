@@ -39,7 +39,8 @@ def oscillator_outputs(positive, negative, offsets, *, supplies=(), prefix='VCO_
         pn = '(10*log10(2)+20*log10('+pm+'/'+amplitude+'))'
         add('HBNOISE_PN_'+token+'Hz_dBc_Hz', pn, 'dBc/Hz', 'Total PM out, SSB phase noise at '+str(offset)+' Hz')
         if powers:
-            add('HBNOISE_FOM_'+token+'Hz_dB', pn+'-20*log10('+f0+'/'+str(offset)+')+10*log10(1000*(0+'+'+'.join(powers)+'))', 'dB', 'Signed oscillator FoM = PN -20log10(f0/offset) +10log10(Pdc/mW)')
+            # Positive figure of merit, larger is better; identical to the VCO Design Studio FoM.
+            add('HBNOISE_FOM_'+token+'Hz_dB', '20*log10('+f0+'/'+str(offset)+')-'+pn+'-10*log10(1000*(0+'+'+'.join(powers)+'))', 'dB', 'Oscillator FoM = 20log10(f0/offset) - PN - 10log10(Pdc/mW), positive')
     return rows
 
 

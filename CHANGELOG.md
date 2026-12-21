@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Version 1.2.2.
+
+- Register code variables are Maestro global variables with the request's default codes; the register instances
+  read them. Change codes in the Maestro Variables view. The editor and the docs explain the HB frequency guess.
+- `VCO_HBNOISE_FOM_<offset>Hz_dB` is the positive FoM, 20log10(f0/offset) - PN - 10log10(Pdc/mW), the same figure
+  VCO Design Studio reports. The delivery summary still reads the signed value of older results.
+- A supply or control whose net is not a DUT port (for example `VDC` of a DUT without that pin) is left out of
+  the testbench; the spec lists it in `source.dropped_sources`.
+- Replacing a TB cell keeps the Maestro results of its histories: their result folder is renamed instead of being
+  overwritten by the new `Interactive.0`.
+- Opening the editor again on the same display reuses the open window and keeps edited HB / Noise settings
+  (`VCO_TBGEN_SINGLE_WINDOW=0` opens a new window).
+
 ## 1.2.1
 
 - Use `vco_decimal_register_wN` in new fixtures for every register width from 1 to 30.

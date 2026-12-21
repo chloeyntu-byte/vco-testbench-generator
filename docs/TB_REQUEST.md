@@ -16,9 +16,9 @@ Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power
 | `buses` | Optional list of original OA bus names such as `MAIN<3:0>`. Include each expanded member in `ports`. The generator restores the original OA terminal and connects members in declared bus order. |
 | `supplies`, `controls` | `supplies` is required and `controls` defaults to an empty list. Driver objects use `name`, `positive`, `negative`, `value` (a numeric string or a variable name), plus `domain` for a supply or `kind` (`voltage` or `current`) for a control. List the core rail first for oscillator initial conditions. |
 | `registers` | Optional objects with `name`, `width`, `members_lsb_first`, `code_variable`, `vdd`, `vss`, `implementation` (`veriloga`) and optional `invert`. Members name fixture nets. |
-| `variables`, `temperature_c` | Required numeric design variables, including an integer default for each code variable. Temperature defaults to 27 °C. |
+| `variables`, `temperature_c` | Required numeric design variables, including an integer default for each code variable. Each register code variable becomes a Maestro **global** variable with that default, and the register instance reads it (`DEC_CODE`); change codes in the Maestro Variables view. Other variables are test variables. Temperature defaults to 27 °C. |
 | `models`, `runtime` | Optional ordered model inclusions with `path` and optional `section`, plus a runtime object with `virtuoso`, `environment_script`, `timeout_seconds` and `min_free_bytes` as needed. |
-| `analysis` | Required object with positive `frequency_hz`, positive integer `harmonics` (default 15), and a list of positive `offsets_hz` (default 10000 Hz). The editor displays frequency in GHz. |
+| `analysis` | Required object with positive `frequency_hz`, positive integer `harmonics` (default 15), and a list of positive `offsets_hz` (default 10000 Hz). The editor displays frequency in GHz. `frequency_hz` is the HB fundamental guess for the default register codes; the Studio writes the design's frequency guess. HB needs the guess near the oscillation, so after changing a code in Maestro also update the hb fundamental guess (the tuning direction of a code depends on the DUT, for example a set bit may switch a capacitor off). |
 | `corners` | Optional list of objects with `name`, `variables` and optional `enabled`. |
 | `lock_command` | Optional site wrapper argv prefix. The Studio resolves `{library}` in its `sim_lock_command` before writing this field. The generator serializes work-library writes with an advisory lock on the mapped directory. |
 | `delivery` | Optional L-e CLI options. The editor generates L-c. |
@@ -43,7 +43,21 @@ vco-tbgen plan spec.json --output plan.json
 vco-tbgen materialize spec.json --plan plan.json --output materialized.json
 ```
 
+Sources follow the DUT ports: a supply or control whose positive net is neither a DUT port net nor a register rail
+is left out of the TB (for example no `VDC` source for a DUT without a `VDC` pin), together with a variable only it
+used. The spec lists them in `source.dropped_sources`.
+
+The outputs include `VCO_HBNOISE_FOM_<offset>Hz_dB = 20log10(f0/offset) - PN - 10log10(Pdc/mW)`, the positive
+figure of merit (larger is better) that the Studio reports.
+
+Opening the editor again on the same display (for example a second **Open VCO TB Generator** in the Studio) reuses
+the open window: the new request is loaded there and HB / Noise fields the designer edited are kept unless the new
+request changes their defaults. Set `VCO_TBGEN_SINGLE_WINDOW=0` to always open a new window.
+
 CLI materialization refuses a same-name cell. The editor asks for replacement consent, checks that the cell revision
-still matches and that no OA locks are present, and records the original-cell backup in the generation receipt.
+still matches and that no OA locks are present, and records the original-cell backup in the generation receipt. The Maestro histories of the replaced cell keep
+their simulation results: the result folder that a saved history points to
+(`<project>/<lib>/<cell>/maestro/results/maestro`) is renamed to `maestro-replaced-<timestamp>` next to it, so the
+new setup's `Interactive.0` cannot overwrite it. The receipt lists the moves in `history_backups`.
 Close the targeted cell in Virtuoso before replacement. The backup and the work-library directory must be on the
 same filesystem. Keep the receipt directory with the Maestro setup because it contains the initialization stimulus.

@@ -41,6 +41,16 @@ def _initial_conditions_path(spec, folder):
     return root / 'initial_conditions.scs'
 
 
+def global_variables(spec):
+    """Code variables that become Maestro global variables (work-library requests only)."""
+    if not work_library_request(spec):
+        return {}
+    variables = spec.get('variables', {})
+    swept = {sw['variable'] for sw in spec.get('sweeps', [])}
+    return {r['code_variable']: str(variables[r['code_variable']]) for r in spec.get('registers', [])
+            if r['code_variable'] in variables and r['code_variable'] not in swept}
+
+
 def test_setup(spec, folder=None):
     m=spec['maestro'];t=sq(m['test']);b=open_setup(spec)
     b+='tbgenOriginalTests=maeGetSetup(?session s) tbgenEnabledTests=maeGetSetup(?enabled t ?session s)\n'
@@ -54,6 +64,12 @@ def test_setup(spec, folder=None):
             env['stimulusFile']=[str(_initial_conditions_path(spec, folder))]
         b+=guard('maeSetEnvOption('+t+' ?options '+pairs(env)+' ?session s)','set environment failed')
         variables=dict(spec.get('variables',{}))
+        # Register codes of a work-library TB are Maestro global variables: the designer
+        # changes a code once in the Variables view and every test uses it.
+        for key,value in global_variables(spec).items():
+            variables.pop(key,None)
+            b+=guard('maeSetVar('+sq(key)+' '+sq(value)+' ?session s)','set global variable failed')
+            b+='unless(equal(maeGetVar('+sq(key)+' ?session s) '+sq(value)+') error("global variable readback mismatch"))\n'
         for sw in spec.get('sweeps',[]):
             if sw.get('scope','test')=='test':variables[sw['variable']]=' '.join(map(str,sw['values']))
             else:
@@ -165,4 +181,8 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
         result.update(schematic_dir=str(setup.parent / 'schematic'), config_dir=str(setup.parent / 'config'))
     if in_work_library:
         result.update(views=sorted(views), cell_backup=cell_backup)
+        moved = Path(folder) / 'history-backups.json'
+        if moved.is_file():
+            import json
+            result['history_backups'] = json.loads(moved.read_text())
     _save(folder/'materialized.json',result);return result

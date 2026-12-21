@@ -140,7 +140,7 @@ class DeliveryLevelTests(unittest.TestCase):
             self.assertIn('"fundfreqs" list("VCO_F_GUESS")', body)
 
 
-def point(corner, main, f, p=4e-3, vdd=0.75, temp=None, state='completed', aux=None):
+def point(corner, main, f, p=4e-3, vdd=0.75, temp=None, state='completed', aux=None, legacy=False):
     variables = {'MAIN_CODE': main, 'VDD': vdd}
     if aux is not None:
         variables['AUX_CODE'] = aux
@@ -148,7 +148,7 @@ def point(corner, main, f, p=4e-3, vdd=0.75, temp=None, state='completed', aux=N
         variables['temperature'] = temp
     outputs = {'VCO_HB_F0_Hz': f, 'VCO_HB_PDC_TOTAL_W': p, 'VCO_HB_DIFF_PEAK_V': 1.2, 'VCO_HB_DIFF_VPP_V': 2.4,
                'VCO_HB_H2_RATIO': 1e-3, 'VCO_HB_H3_RATIO': .05, 'VCO_HB_VDD_SRC_PDC_W': p,
-               'VCO_HBNOISE_PN_1000000Hz_dBc_Hz': -115 - main * .1, 'VCO_HBNOISE_FOM_1000000Hz_dB': -188 + main * .1}
+               'VCO_HBNOISE_PN_1000000Hz_dBc_Hz': -115 - main * .1, 'VCO_HBNOISE_FOM_1000000Hz_dB': (-1 if legacy else 1) * (188 - main * .1)}
     return dict(corner=corner, variables=variables, completion=dict(state=state),
                 outputs={k: dict(type='expr', value=v) for k, v in outputs.items()})
 
@@ -179,6 +179,10 @@ class DeliverySummaryTests(unittest.TestCase):
         self.assertAlmostEqual(result['pushing'][0]['pushing_mhz_per_v'], 200, places=6)
         self.assertAlmostEqual(result['drift'][0]['drift_hz_per_c'], (8.18e9 - 8.21e9) / 165, delta=1e4)
         self.assertLess(result['drift'][0]['drift_ppm_per_c'], 0)
+        # Results written before 1.2.2 hold the signed FoM; the summary still reports it positive.
+        legacy = self.run_fixture()
+        legacy['points'] = [point('CODE_%02d' % c, c, 8e9 + c * 0.2e9, aux=15 - c, legacy=True) for c in range(4)]
+        self.assertAlmostEqual(summarize(legacy, spec)['codes'][1]['fom_1000000'], 187.9)
         text = summary_csv(result)
         self.assertTrue(text.startswith('corner,kind,state,main'))
         self.assertEqual(len(text.strip().splitlines()), 5)

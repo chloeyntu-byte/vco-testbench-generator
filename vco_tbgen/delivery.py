@@ -350,10 +350,10 @@ def summarize(run, spec=None):
                 row['p_' + name[len('VCO_HB_'):-len('_PDC_W')] + '_w'] = _value(p, name)
         for o in offsets:
             row['pn_' + offset_label(o)] = _value(p, 'VCO_HBNOISE_PN_' + token(o) + 'Hz_dBc_Hz')
-            # The output is the signed FoM (PN - 20log(f0/df) + 10log(P/mW), about -190 dB);
-            # the summary reports the usual positive figure, larger is better.
-            signed = _value(p, 'VCO_HBNOISE_FOM_' + token(o) + 'Hz_dB')
-            row['fom_' + offset_label(o)] = -signed if signed is not None else None
+            # The output is the positive FoM (20log(f0/df) - PN - 10log(P/mW), about +190 dB),
+            # larger is better. Results of releases before 1.2.2 hold the signed (negative) value.
+            fom = _value(p, 'VCO_HBNOISE_FOM_' + token(o) + 'Hz_dB')
+            row['fom_' + offset_label(o)] = (-fom if fom < 0 else fom) if fom is not None else None
         rows.append(row)
         if kind == 'push' and row['main'] is not None:
             push.setdefault(row['main'], []).append(row)

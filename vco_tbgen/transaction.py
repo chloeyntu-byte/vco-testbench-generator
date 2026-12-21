@@ -1,5 +1,6 @@
 """Private worker dispatch and artifact paths shared by setup and run."""
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from . import native
 
 def _save(path,value):Path(path).write_text(json.dumps(value,indent=2,ensure_ascii=False,allow_nan=False)+'\n')
@@ -67,6 +69,54 @@ def work_library_lock(spec):
         os.close(fd)
 
 
+def history_results(setup, lib, cell):
+    """Simulation result folders of the saved Maestro histories of one TB cell.
+
+    IC618 records each history's absolute psfdir <project>/<lib>/<cell>/maestro/results/maestro/<name>.
+    A replaced cell starts again at Interactive.0, which would overwrite those folders.
+    """
+    sdb = Path(setup) / 'maestro.sdb'
+    if not sdb.is_file():
+        return []
+    try:
+        root = ET.parse(sdb).getroot()
+    except ET.ParseError:
+        return []
+    found = []
+    for text in root.iter('psfdir'):
+        run = Path((text.text or '').strip())
+        results = run.parent
+        if (run.is_absolute() and len(results.parts) > 5 and results.name == 'maestro' and results.parent.name == 'results'
+                and results.parents[1].name == 'maestro' and results.parents[2].name == cell
+                and results.parents[3].name == lib and results.is_dir() and not results.is_symlink()
+                and results not in found):
+            found.append(results)
+    return found
+
+
+def move_history(setup, lib, cell, folder):
+    """Rename the old result folders so the new setup cannot overwrite them; journal the moves."""
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    moves = []
+    for results in history_results(setup, lib, cell):
+        check_unlocked(results)
+        target = results.with_name('maestro-replaced-' + stamp)
+        index = 1
+        while os.path.lexists(target):
+            index += 1
+            target = results.with_name('maestro-replaced-%s-%d' % (stamp, index))
+        results.rename(target)
+        moves.append({'from': str(results), 'to': str(target)})
+        _save(Path(folder) / 'history-backups.json', moves)
+    return moves
+
+
+def restore_history(moves):
+    for move in reversed(moves):
+        if not os.path.lexists(move['from']):
+            Path(move['to']).rename(move['from'])
+
+
 @contextlib.contextmanager
 def replace_cell(spec, extra, folder):
     revision = extra.get('replace_revision')
@@ -88,10 +138,13 @@ def replace_cell(spec, extra, folder):
         raise FileExistsError('The existing TB changed during preflight')
     backup = folder/'original-cell'
     cell.rename(backup)
+    moves = []
     try:
+        moves = move_history(backup/spec['maestro']['view'], lib, cell.name, folder)
         yield str(backup)
     except Exception:
         try:
+            restore_history(moves)
             if cell.exists():
                 check_unlocked(cell)
                 cell.rename(folder/'failed-cell')

@@ -92,8 +92,138 @@ class RequestTests(unittest.TestCase):
             self.assertTrue((attempt/'failed-cell'/'partial').is_file())
 
 
+SDB = """<?xml version="1.0"?>
+<setupdb version="6">maestro
+	<history>History
+		<historyentry>Interactive.0
+			<psfdir>%s</psfdir>
+			<simdir>$AXL_PROJECT_DIR/Demo/Bench/maestro/results/maestro/Interactive.0</simdir>
+		</historyentry>
+	</history>
+</setupdb>
+"""
+
+
+class R17Tests(unittest.TestCase):
+    def test_register_codes_are_maestro_globals(self):
+        from vco_tbgen.maestro import test_setup
+        with TemporaryDirectory() as tmp:
+            spec = to_spec(fixture(Path(tmp)))
+            body = test_setup(spec, Path(tmp))
+            self.assertIn('maeSetVar("CODE" "2" ?session s)', body)
+            self.assertIn('maeGetVar("CODE" ?session s)', body)
+            self.assertNotIn('maeSetVar("CODE" "2" ?typeValue', body)
+            self.assertIn('maeSetVar("RAIL" "0.9" ?typeValue', body)
+            # The register instance reads the global variable.
+            tb, _ = create_tb(spec, Path(tmp))
+            self.assertIn('dbReplaceProp(i "DEC_CODE" "string" "CODE")', tb)
+
+    def test_fom_is_positive(self):
+        with TemporaryDirectory() as tmp:
+            spec = to_spec(fixture(Path(tmp)))
+            rows = {row['name']: row for row in spec['outputs']}
+            fom = rows['VCO_HBNOISE_FOM_10000Hz_dB']
+            self.assertTrue(fom['expression'].startswith('20*log10('), fom['expression'])
+            self.assertIn(')-(10*log10(2)+20*log10(', fom['expression'])
+            self.assertIn('-10*log10(1000*', fom['expression'])
+            self.assertIn('positive', fom['description'])
+
+    def test_no_source_without_dut_port(self):
+        with TemporaryDirectory() as tmp:
+            data = fixture(Path(tmp))
+            data['ports'] = [port for port in data['ports'] if port['name'] != 'biasX']
+            spec = to_spec(data)
+            self.assertEqual(spec['controls'], [])
+            self.assertNotIn('BIAS', spec['variables'])
+            self.assertEqual(spec['source']['dropped_sources'], ['BIAS_SRC'])
+            body, wired = create_tb(spec, Path(tmp))
+            self.assertNotIn('BIAS_SRC', body)
+            self.assertNotIn('biasX', {net for _, _, net in wired})
+            # A DUT with the port keeps its source.
+            (Path(tmp)/'b').mkdir()
+            self.assertEqual(to_spec(fixture(Path(tmp)/'b'))['controls'][0]['name'], 'BIAS_SRC')
+
+    def test_replace_keeps_maestro_history(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = to_spec(fixture(root))
+            cell = _target(spec).parent
+            results = root/'home'/'simulation'/'Demo'/'Bench'/'maestro'/'results'/'maestro'
+            (results/'Interactive.0').mkdir(parents=True)
+            (results/'Interactive.0'/'psf').write_text('old run')
+            (cell/'maestro').mkdir(parents=True)
+            (cell/'maestro'/'maestro.sdb').write_text(SDB % (results/'Interactive.0'))
+            revision = cell_revision(cell)
+            attempt = root/'attempt'
+            attempt.mkdir()
+            with patch('vco_tbgen.native.execute'):
+                with self.assertRaisesRegex(RuntimeError, 'injected'):
+                    with replace_cell(spec, {'replace_revision': revision}, attempt):
+                        self.assertFalse(results.exists())
+                        raise RuntimeError('injected')
+                # Failure restores the results folder.
+                self.assertEqual((results/'Interactive.0'/'psf').read_text(), 'old run')
+                attempt = root/'attempt2'
+                attempt.mkdir()
+                with replace_cell(spec, {'replace_revision': revision}, attempt) as backup:
+                    (results/'Interactive.0').mkdir(parents=True)  # the new setup's first run
+            self.assertTrue(Path(backup, 'maestro', 'maestro.sdb').is_file())
+            moves = json.loads((attempt/'history-backups.json').read_text())
+            self.assertEqual(moves[0]['from'], str(results))
+            self.assertEqual(Path(moves[0]['to'], 'Interactive.0', 'psf').read_text(), 'old run')
+
+    def test_second_launch_reaches_open_window(self):
+        from vco_tbgen.ui import Inbox, forward, inbox_path
+        with TemporaryDirectory(dir='/tmp') as tmp, patch('tempfile.gettempdir', return_value=tmp):
+            path = inbox_path(':99')
+            received = []
+            self.assertFalse(forward(path, {'request': '/x.json'}, timeout=1))
+            inbox = Inbox(path, received.append)
+            self.addCleanup(inbox.close)
+            self.assertTrue(forward(path, {'request': '/x.json'}, timeout=2))
+            self.assertEqual(received, [{'request': '/x.json'}])
+            with self.assertRaises(OSError):
+                Inbox(path, received.append)  # a live window keeps its socket
+            inbox.close()
+            import socket
+            with socket.socket(socket.AF_UNIX) as dead:  # leftover socket file of a killed window
+                dead.bind(str(path))
+            self.assertTrue(path.exists())
+            again = Inbox(path, received.append)
+            self.addCleanup(again.close)
+
+
 @unittest.skipUnless(os.environ.get('DISPLAY'), 'Requires an X11 display')
 class WindowTests(unittest.TestCase):
+    def test_reopen_keeps_edited_noise_settings(self):
+        import tkinter as tk
+        from vco_tbgen.ui import GeneratorWindow
+
+        with TemporaryDirectory() as tmp:
+            root_path = Path(tmp)
+            request = fixture(root_path)
+            path = root_path/'request.json'
+            path.write_text(json.dumps(request))
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            app = GeneratorWindow(root, path)
+            app.offsets.set('1000000, 10000000')
+            app.harmonics.set('9')
+            request['analysis']['harmonics'] = 25  # the new request changes this default
+            request['variables']['CODE'] = 1
+            request['ports'] = [port for port in request['ports'] if port['name'] != 'biasX']
+            second = root_path/'second.json'
+            second.write_text(json.dumps(request))
+            app.receive({'request': str(second)})
+            app.poll_inbox()
+            self.assertEqual(app.offsets.get(), '1000000, 10000000')
+            self.assertEqual(app.harmonics.get(), '25')
+            self.assertEqual(app.variables['CODE'].get(), '1')
+            self.assertNotIn('BIAS', app.variables)
+            self.assertNotIn(('controls', 0), app.source_values)
+            self.assertIn('Kept edited HB / Noise settings: offsets', app.log.get('1.0', 'end'))
+
+
     def test_one_click_uses_edited_settings(self):
         import tkinter as tk
         from vco_tbgen.ui import GeneratorWindow
