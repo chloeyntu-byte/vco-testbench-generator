@@ -10,8 +10,11 @@ Version 1.2.2.
   VCO Design Studio reports. The delivery summary still reads the signed value of older results.
 - A supply or control whose net is not a DUT port (for example `VDC` of a DUT without that pin) is left out of
   the testbench; the spec lists it in `source.dropped_sources`.
+- Every newly created TB (standalone `create_new` spec or work-library request) declares its register codes as
+  Maestro global variables. A sweep of a code variable sweeps the global variable, whatever its `scope`.
 - Replacing a TB cell keeps the Maestro results of its histories: their result folder is renamed instead of being
-  overwritten by the new `Interactive.0`.
+  overwritten by the new `Interactive.0`. All result roots are checked for locks before the first rename, each
+  rename is journaled, and a failure restores every renamed folder together with the old cell.
 - Opening the editor again on the same display reuses the open window and keeps edited HB / Noise settings
   (`VCO_TBGEN_SINGLE_WINDOW=0` opens a new window).
 

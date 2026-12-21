@@ -260,3 +260,140 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(spec['analyses'][0]['parameters']['p'], '/probeY')
                 self.assertEqual(frozen['status'], 'ready')
                 self.assertIsNone(revision)
+
+
+SDB_TWO = """<?xml version="1.0"?>
+<setupdb version="6">maestro
+	<history>History
+		<historyentry>Interactive.0<psfdir>%s</psfdir></historyentry>
+		<historyentry>Interactive.1<psfdir>%s</psfdir></historyentry>
+	</history>
+</setupdb>
+"""
+
+
+class HistoryRootsTests(unittest.TestCase):
+    """Old Maestro histories spread over two results roots (review repro)."""
+
+    def setup_roots(self, root):
+        spec = to_spec(fixture(root))
+        cell = _target(spec).parent
+        roots = [root/name/'Demo'/'Bench'/'maestro'/'results'/'maestro' for name in ('one', 'two')]
+        for index, results in enumerate(roots):
+            (results/'Interactive.0').mkdir(parents=True)
+            (results/'Interactive.0'/'psf').write_text('run %d' % index)
+        (cell/'maestro').mkdir(parents=True)
+        (cell/'maestro'/'maestro.sdb').write_text(SDB_TWO % (roots[0]/'Interactive.0', roots[1]/'Interactive.1'))
+        attempt = root/'attempt'
+        attempt.mkdir()
+        return spec, cell, roots, attempt
+
+    def assert_untouched(self, cell, roots):
+        self.assertTrue((cell/'maestro'/'maestro.sdb').is_file())
+        for index, results in enumerate(roots):
+            self.assertEqual((results/'Interactive.0'/'psf').read_text(), 'run %d' % index)
+            self.assertEqual(list(results.parent.glob('maestro-replaced-*')), [])
+
+    def test_lock_in_second_root_moves_nothing(self):
+        with TemporaryDirectory() as tmp:
+            spec, cell, roots, attempt = self.setup_roots(Path(tmp))
+            (roots[1]/'.oa-lock').touch()
+            revision = cell_revision(cell)
+            body = []
+            with patch('vco_tbgen.native.execute'):
+                with self.assertRaisesRegex(RuntimeError, 'SETUP_OPEN_OR_LOCKED'):
+                    with replace_cell(spec, {'replace_revision': revision}, attempt):
+                        body.append('entered')
+            self.assertEqual(body, [])
+            self.assert_untouched(cell, roots)
+            self.assertFalse((attempt/'history-backups.json').exists())
+
+    def test_failed_second_move_restores_first(self):
+        import pathlib
+        with TemporaryDirectory() as tmp:
+            spec, cell, roots, attempt = self.setup_roots(Path(tmp))
+            revision = cell_revision(cell)
+            rename = pathlib.Path.rename
+
+            def failing(self, target):
+                if self == roots[1]:
+                    raise OSError('injected rename failure')
+                return rename(self, target)
+
+            with patch('vco_tbgen.native.execute'), patch.object(pathlib.Path, 'rename', failing):
+                with self.assertRaisesRegex(OSError, 'injected rename failure'):
+                    with replace_cell(spec, {'replace_revision': revision}, attempt):
+                        self.fail('the body must not run')
+            self.assert_untouched(cell, roots)
+            # The journal recorded the one completed move that was undone.
+            moves = json.loads((attempt/'history-backups.json').read_text())
+            self.assertEqual([move['from'] for move in moves], [str(roots[0])])
+
+    def test_failure_in_body_restores_every_root(self):
+        with TemporaryDirectory() as tmp:
+            spec, cell, roots, attempt = self.setup_roots(Path(tmp))
+            revision = cell_revision(cell)
+            with patch('vco_tbgen.native.execute'):
+                with self.assertRaisesRegex(RuntimeError, 'injected'):
+                    with replace_cell(spec, {'replace_revision': revision}, attempt):
+                        self.assertFalse(any(results.exists() for results in roots))
+                        raise RuntimeError('injected')
+            self.assert_untouched(cell, roots)
+            moves = json.loads((attempt/'history-backups.json').read_text())
+            self.assertEqual(sorted(move['from'] for move in moves), sorted(map(str, roots)))
+
+    def test_restore_reports_every_failure_and_continues(self):
+        from vco_tbgen.transaction import restore_history
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'moved-a').mkdir()
+            moves = [{'from': str(root/'a'), 'to': str(root/'moved-a')},
+                     {'from': str(root/'b'), 'to': str(root/'missing-b')}]
+            with self.assertRaisesRegex(RuntimeError, 'missing-b'):
+                restore_history(moves)
+            self.assertTrue((root/'a').is_dir())
+
+
+class CodeGlobalsTests(unittest.TestCase):
+    """Register codes are Maestro globals for every new TB (review repro)."""
+
+    def standalone(self, tmp):
+        spec = to_spec(fixture(Path(tmp)))
+        spec.pop('source', None)  # a direct create_new spec, not a Studio request
+        return spec
+
+    def test_standalone_create_new_codes_are_globals(self):
+        from vco_tbgen.maestro import global_variables, test_setup
+        with TemporaryDirectory() as tmp:
+            spec = self.standalone(tmp)
+            self.assertEqual(spec['mode'], 'create_new')
+            self.assertEqual(global_variables(spec), {'CODE': '2'})
+            body = test_setup(spec, Path(tmp))
+            self.assertIn('maeSetVar("CODE" "2" ?session s)', body)
+            self.assertNotIn('maeSetVar("CODE" "2" ?typeValue', body)
+
+    def test_code_sweep_acts_on_the_global_variable(self):
+        from vco_tbgen.maestro import global_variables, test_setup
+        import copy
+        with TemporaryDirectory() as tmp:
+            base = self.standalone(tmp)
+            for scope in ('test', 'global', None):
+                spec = copy.deepcopy(base)
+                sweep = dict(variable='CODE', values=[0, 1, 3])
+                if scope:
+                    sweep['scope'] = scope
+                spec['sweeps'] = [sweep, dict(variable='RAIL', values=[0.9, 1.0], scope='test')]
+                self.assertEqual(global_variables(spec), {'CODE': '0 1 3'})
+                body = test_setup(spec, Path(tmp))
+                self.assertEqual(body.count('maeSetVar("CODE" '), 1, scope)
+                self.assertIn('maeSetVar("CODE" "0 1 3" ?session s)', body)
+                self.assertNotIn('"CODE" "0 1 3" ?typeValue', body)
+                # Other sweeps keep their scope.
+                self.assertIn('maeSetVar("RAIL" "0.9 1.0" ?typeValue', body)
+
+    def test_added_test_inherits_codes(self):
+        from vco_tbgen.maestro import global_variables
+        with TemporaryDirectory() as tmp:
+            spec = self.standalone(tmp)
+            spec['mode'] = 'add_test_to_existing'
+            self.assertEqual(global_variables(spec), {})

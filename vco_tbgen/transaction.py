@@ -94,12 +94,20 @@ def history_results(setup, lib, cell):
     return found
 
 
-def move_history(setup, lib, cell, folder):
-    """Rename the old result folders so the new setup cannot overwrite them; journal the moves."""
+def move_history(setup, lib, cell, folder, moves=None):
+    """Rename the old result folders so the new setup cannot overwrite them; journal every move.
+
+    Every results root is checked for locks before the first rename. ``moves`` is filled in place,
+    one entry per completed rename, so a caller can restore exactly the moved folders after a failure.
+    """
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
-    moves = []
-    for results in history_results(setup, lib, cell):
+    moves = [] if moves is None else moves
+    found = history_results(setup, lib, cell)
+    for results in found:
         check_unlocked(results)
+    journal = Path(folder) / 'history-backups.json'
+    for results in found:
+        check_unlocked(results)  # a lock taken after the first check still stops the move
         target = results.with_name('maestro-replaced-' + stamp)
         index = 1
         while os.path.lexists(target):
@@ -107,14 +115,21 @@ def move_history(setup, lib, cell, folder):
             target = results.with_name('maestro-replaced-%s-%d' % (stamp, index))
         results.rename(target)
         moves.append({'from': str(results), 'to': str(target)})
-        _save(Path(folder) / 'history-backups.json', moves)
+        _save(journal, moves)
     return moves
 
 
 def restore_history(moves):
+    """Move every renamed results folder back; report all folders that could not be restored."""
+    failed = []
     for move in reversed(moves):
-        if not os.path.lexists(move['from']):
-            Path(move['to']).rename(move['from'])
+        try:
+            if not os.path.lexists(move['from']):
+                Path(move['to']).rename(move['from'])
+        except OSError as error:
+            failed.append(move['to'] + ' -> ' + move['from'] + ': ' + str(error))
+    if failed:
+        raise RuntimeError('Maestro history not restored: ' + '; '.join(failed))
 
 
 @contextlib.contextmanager
@@ -140,18 +155,23 @@ def replace_cell(spec, extra, folder):
     cell.rename(backup)
     moves = []
     try:
-        moves = move_history(backup/spec['maestro']['view'], lib, cell.name, folder)
+        move_history(backup/spec['maestro']['view'], lib, cell.name, folder, moves)
         yield str(backup)
-    except Exception:
+    except BaseException:
+        errors = []
         try:
             restore_history(moves)
+        except Exception as error:
+            errors.append(str(error))
+        try:
             if cell.exists():
                 check_unlocked(cell)
                 cell.rename(folder/'failed-cell')
             backup.rename(cell)
-        except Exception as rollback:
-            raise RuntimeError('Replacement could not be rolled back. Original TB: ' + str(backup)
-                               + '; ' + str(rollback)) from rollback
+        except Exception as error:
+            errors.append('Original TB: ' + str(backup) + '; ' + str(error))
+        if errors:
+            raise RuntimeError('Replacement could not be rolled back. ' + ' | '.join(errors))
         raise
 
 

@@ -23,7 +23,7 @@ def grid_spec(prefix):
     supply_values = [vdd, 0.95*vdd]
     spec['analyses'] = [{'kind': 'dc', 'parameters': {}}]
     spec['outputs'] = [dict(name='GRID_CODE', expression=f'VAR("{code_name}")')]
-    spec['sweeps'] = [dict(variable=code_name, values=codes, scope='test')]
+    spec['sweeps'] = [dict(variable=code_name, values=codes, scope='global')]
     spec['corners'] = [dict(name=name, enabled=True, variables={vdd_name: value})
                        for name, value in zip(('NOMINAL', 'LOWER_SUPPLY'), supply_values)]
     expected = {(corner['name'], code) for corner in spec['corners'] for code in codes}

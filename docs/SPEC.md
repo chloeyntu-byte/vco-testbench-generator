@@ -48,7 +48,7 @@ The JSON schema is shipped at `vco_tbgen/resources/tb-spec-v1.schema.json`. Pyth
 | `registers` | Width 1–30, LSB-first members, integer variable and range, rails, and optional inversion. Default, corner and sweep codes are range checked. |
 | `probes` | Explicit, optional DUT-port series fixtures with `zero_volt` or `iprobe`. Outer net to internal net is the positive direction. |
 | `models`, `runtime` | Ordered model paths and sections, and the native execution profile. PDK masters, parameters and sections come from binding/graph data. Supply domains come from the exported circuit interface and parameters. Native execution checks disk capacity before starting. |
-| `variables`, `corners`, `sweeps` | New fixture settings. Independent numeric discrete sweeps can use test or global scope. Existing setup copies inherit these settings. |
+| `variables`, `corners`, `sweeps` | New fixture settings. Independent numeric discrete sweeps can use test or global scope. Every register `code_variable` of a new TB (`create_new`, standalone spec or work-library request) is a Maestro global variable; a sweep of a code variable always sweeps that global variable, whatever its `scope`. Existing setup copies inherit these settings. |
 | `analyses`, `outputs`, `saves` | Native option types and result expressions. Enabled output expressions use `plot=true` for IC618 evaluation. Signal saves use OA hierarchy syntax. |
 | `simulator_options`, `initial_conditions` | Native options and an explicit private Spectre IC stimulus. |
 | `required` | `vco-tbgen.required.v1` with analysis names, named outputs of kind scalar/waveform, and required save signal names. |
