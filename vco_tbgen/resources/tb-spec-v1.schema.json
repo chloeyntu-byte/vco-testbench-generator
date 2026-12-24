@@ -26,7 +26,13 @@
       ]
     },
     "completeness": {
-      "enum": ["L-b", "L-c", "L-d", "L-e"]
+      "enum": [
+        "L-b",
+        "L-c",
+        "L-d",
+        "L-e",
+        "suite"
+      ]
     },
     "workspace": {
       "type": "string",
@@ -518,12 +524,35 @@
         "min_free_bytes": {
           "type": "integer",
           "minimum": 1610612736
+        },
+        "spectre": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parallel": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [],
       "additionalProperties": false
     },
-    "delivery": {"type": "object", "additionalProperties": true},
+    "delivery": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "mco": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vco-tbgen.mco.v1"
+        }
+      },
+      "additionalProperties": true
+    },
     "source": {
       "type": "object",
       "additionalProperties": true
@@ -615,7 +644,10 @@
           "minLength": 1
         },
         "probe": {
-          "enum": ["iprobe", "zero_volt"]
+          "enum": [
+            "iprobe",
+            "zero_volt"
+          ]
         },
         "drain_terminal": {
           "type": "string",
@@ -626,6 +658,18 @@
           "minLength": 1
         }
       }
+    },
+    "suite": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vco-tbgen.suite.v1"
+        }
+      },
+      "additionalProperties": true
     }
   },
   "definitions": {

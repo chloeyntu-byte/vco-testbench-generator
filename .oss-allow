@@ -1,5 +1,3 @@
-# The release currently needs no scanner exceptions.
-
-# The project's own public lab site (custom domain of the former pages.dev address).
+# The project's own public site, linked from the READMEs (reviewed, not a leak).
 README.md:rf-fieldwork\.com
 README.zh-CN.md:rf-fieldwork\.com

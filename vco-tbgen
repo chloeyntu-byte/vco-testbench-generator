@@ -1,6 +1,11 @@
 #!/bin/bash
+# Python: $TBGEN_PYTHON, then "python" of the site file (docs/SITE.md), then python3 on PATH.
 set -e
 TBGEN_ROOT="$(cd "$(dirname "$0")" && pwd)"
+TBGEN_SITE_FILE="${TBGEN_SITE-$TBGEN_ROOT/private/site.json}"
+if [ -z "$TBGEN_PYTHON" ] && [ -f "$TBGEN_SITE_FILE" ]; then
+  TBGEN_PYTHON="$(sed -n 's/^[[:space:]]*"python"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TBGEN_SITE_FILE" | head -n 1)"
+fi
 export PYTHONPATH="$TBGEN_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 exec "${TBGEN_PYTHON:-python3}" -B -m vco_tbgen "$@"

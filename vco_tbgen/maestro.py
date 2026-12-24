@@ -78,6 +78,12 @@ def test_setup(spec, folder=None):
         # Register codes of a new TB are Maestro global variables: the designer changes a code
         # once in the Variables view and every test uses it. Code sweeps sweep the global variable.
         codes=global_variables(spec)
+        if spec.get('mco'):
+            # MCO profile: a per-code bias expression gains a global offset (0 keeps the original bias).
+            from .mco import bias_offsets, biased_expression
+            for key,delta in bias_offsets(spec).items():
+                variables[key]=biased_expression(variables[key],delta)
+                codes=dict(codes,**{delta:'0'})
         for key,value in codes.items():
             variables.pop(key,None)
             b+=guard('maeSetVar('+sq(key)+' '+sq(value)+' ?session s)','set global variable failed')
@@ -96,7 +102,7 @@ def test_setup(spec, folder=None):
             b+=guard('maeSetCorner('+sq(corner['name'])+' ?enabled '+sl(corner.get('enabled',True))+' ?enableTests list('+t+') ?session s)','set corner failed')
             for k,v in corner.get('variables',{}).items():b+=guard('maeSetVar('+sq(k)+' '+sq(v)+' ?typeName "corner" ?typeValue list('+sq(corner['name'])+') ?session s)','corner variable failed')
         if spec.get('corners'):
-            b+='foreach(tbgenCorner maeGetSetup(?typeName "corners" ?session s) tbgenCorner=if(tbgenCorner=="nominal" then "_default" else tbgenCorner) unless(member(tbgenCorner '+sl([c['name'] for c in spec['corners']])+') maeSetSetup(?corners list(tbgenCorner) ?enabled nil ?session s)))\n'
+            b+='foreach(tbgenCorner maeGetSetup(?typeName "corners" ?session s) tbgenCorner=if(tbgenCorner=="nominal" then "_default" else tbgenCorner) unless(member(tbgenCorner '+sl([c['name'] for c in spec['corners']]+(['_default'] if (spec.get('mco') or {}).get('keep_nominal') else []))+') maeSetSetup(?corners list(tbgenCorner) ?enabled nil ?session s)))\n'
         if spec.get('simulator_options'):b+=guard('maeSetSimOption('+t+' ?options '+pairs(spec['simulator_options'])+' ?session s)','simulator options failed')
     if spec.get('hbxf_injection'):
         from .isf import stimulus_setup
@@ -122,7 +128,9 @@ def test_setup(spec, folder=None):
 
 def _materialize(spec,extra,folder,*,cell_backup=None):
     level = spec.get('completeness')
+    suite = level == 'suite'
     setup=_target(spec);existing=spec['mode']=='add_test_to_existing';before=None;backup=None
+    designs=[]
     if existing:
         check_unlocked(setup)
         from .preservation import qualify
@@ -140,7 +148,20 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
     else:
         from .schematic import prepare_fixture
         body,expected=prepare_fixture(spec,folder)
-        if spec.get('initial_conditions'):
+        if suite:
+            # one stimulus file per test: its start-up kick and its extra elements
+            from .suite_maestro import write_stimuli
+            write_stimuli(spec, folder)
+            # a stand-alone test has its own design cell (schematic and config) beside the testbench cell
+            from .schematic import create_design
+            for row in spec['suite']['tests']:
+                if row.get('design'):
+                    if (setup.parent.parent / row['design']['cell']).exists():
+                        raise FileExistsError('fixture cell already exists: ' + row['design']['cell'])
+                    text, wanted = create_design(spec, row['design'], folder)
+                    body += text
+                    designs.append((row['design']['cell'], wanted))
+        elif spec.get('initial_conditions'):
             ic=_initial_conditions_path(spec, folder)
             content='simulator lang=spectre\nic '+' '.join(k+'='+str(v) for k,v in spec['initial_conditions'].items())+'\n'
             if ic.exists() and ic.read_text()!=content:raise FileExistsError(str(ic))
@@ -148,7 +169,11 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
     if spec.get('hbxf_injection'):
         from .isf import write_stimulus
         write_stimulus(spec)
-    setup_body = test_setup(spec, folder)
+    if suite:
+        from .suite_maestro import suite_setup
+        setup_body = suite_setup(spec, folder)
+    else:
+        setup_body = test_setup(spec, folder)
     if existing:
         from .preservation import native_snapshot_body
         capture = native_snapshot_body(backup, folder / 'original-native-before.txt')
@@ -162,12 +187,24 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
     receipt = native.execute(body, folder / 'native', spec['cds_lib'], spec['maestro']['lib'],
                              None if in_work_library else spec['library_path'], spec.get('runtime'), locked=True)
     if not existing:
-        from .schematic import verify_connectivity
+        from .schematic import design_connectivity, verify_connectivity
         verify_connectivity(folder, expected)
+        for cell, wanted in designs:
+            verify_connectivity(folder, wanted, design_connectivity(folder, cell))
     if in_work_library:
         views = (folder/'views.tsv').read_text().splitlines()
         if set(views) != {'schematic', 'config', 'maestro'}:
             raise RuntimeError('Expected schematic, config and maestro in the TB cell: ' + repr(views))
+    mco_files=None
+    if spec.get('mco'):
+        # Written once, still under the library lock: MCO fingerprints the whole TB cell.
+        from .mco import write_sidecars
+        if suite:
+            # the MCO profile belongs to the primary test, an L-e delivery test
+            from .suite import delivery_view
+            mco_files=write_sidecars(delivery_view(spec),setup)
+        else:
+            mco_files=write_sidecars(spec,setup)
     preservation=None
     if before is not None:
         from .preservation import preserve_original,native_snapshot_body
@@ -190,6 +227,12 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
     result={'schema':'vco-tbgen.materialized.v1','status':'prepared','spec':spec,'spec_hash':digest(spec),'plan':extra['plan'],'setup_dir':str(setup),'workspace':spec['workspace'],'receipt':receipt,'backup':str(backup) if backup else None,'preservation':str(folder/'preservation.json') if preservation else None,'manifest_path':str(folder/'materialized.json')}
     if level:
         result['completeness'] = level
+    if mco_files:
+        result['mco_profile'] = mco_files
+    if suite:
+        result['tests'] = [row['name'] for row in spec['suite']['tests']]
+        if designs:
+            result['fixture_cells'] = [cell for cell, _wanted in designs]
     if not existing:
         result.update(schematic_dir=str(setup.parent / 'schematic'), config_dir=str(setup.parent / 'config'))
     if in_work_library:

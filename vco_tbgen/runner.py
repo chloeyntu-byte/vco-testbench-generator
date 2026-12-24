@@ -23,6 +23,15 @@ def run_script(spec,folder):
     b+=native.guard('maeSetEnvOption('+t+' ?options list(list("controlMode" "batch")) ?session s)','set batch mode failed')
     b+='unless(equal(maeGetEnvOption('+t+' ?option "controlMode" ?session s) "batch") error("batch mode readback mismatch"))\n'
     b+='enabledBefore=maeGetSetup(?enabled t ?session s)\n'
+    selection=spec.get('suite_test',{}).get('run') or {}
+    if selection.get('corners') is not None:
+        # run only the selected corners of this test; the saved enable flags are restored afterwards
+        b+='tbgenCornersBefore=maeGetSetup(?typeName "corners" ?enabled t ?session s)\n'
+        b+='foreach(tbgenCorner maeGetSetup(?typeName "corners" ?session s) maeSetSetup(?corners list(if(tbgenCorner=="nominal" then "_default" else tbgenCorner)) ?enabled if(member(tbgenCorner '+native.sl(selection['corners'])+') then t else nil) ?session s))\n'
+    for key,value in (selection.get('variables') or {}).items():
+        # a run-time setting (the analysis profile): the saved test variable is restored afterwards
+        b+='tbgenVarBefore_'+key+'=maeGetVar('+native.sq(key)+' ?typeName "test" ?typeValue '+t+' ?session s)\n'
+        b+=native.guard('maeSetVar('+native.sq(key)+' '+native.sq(value)+' ?typeValue list('+t+') ?session s)','set run variable failed')
     b+='maeSetSetup(?tests maeGetSetup(?session s) ?enabled nil ?session s)\nmaeSetSetup(?tests list('+t+') ?enabled t ?session s)\n'
     b+='runResult=errset(progn(\nrunId=maeRunSimulation(?waitUntilDone t ?returnRunId t ?session s)\nunless(runId error("submission failed"))\nmaeWaitUntilDone(\'All ?session s)\nmaeExportOutputView(?fileName '+native.sq(Path(folder)/'evaluated.csv')+' ?session s)\nmaeWaitUntilDone(\'All ?session s)\nrd=axlGetRunData(s runId) hist=axlGetHistoryName(rd)\nr=maeReadResDB(?historyName hist ?session s)\nunless(r error("missing RDB"))\n'
     b+='o=outfile('+native.sq(out)+')\nfprintf(o "HISTORY\\t%s\\n" hist)\nhe=axlGetHistoryEntry(axlGetMainSetupDB(s) hist)\nfprintf(o "RDB\\t%s\\n" axlGetHistoryResults(he))\n'
@@ -76,7 +85,12 @@ def run_script(spec,folder):
 close(o)
 ) t)
 '''
-    b+='maeSetEnvOption('+t+' ?options list(list("controlMode" modeBefore)) ?session s)\nmaeSetSetup(?tests maeGetSetup(?session s) ?enabled nil ?session s)\nmaeSetSetup(?tests enabledBefore ?enabled t ?session s)\nmaeSaveSetup(?session s) maeCloseSession(?session s)\nunless(runResult error("simulation/result export failed"))\n'
+    b+='maeSetEnvOption('+t+' ?options list(list("controlMode" modeBefore)) ?session s)\nmaeSetSetup(?tests maeGetSetup(?session s) ?enabled nil ?session s)\nmaeSetSetup(?tests enabledBefore ?enabled t ?session s)\n'
+    if selection.get('corners') is not None:
+        b+='foreach(tbgenCorner maeGetSetup(?typeName "corners" ?session s) maeSetSetup(?corners list(if(tbgenCorner=="nominal" then "_default" else tbgenCorner)) ?enabled if(member(tbgenCorner tbgenCornersBefore) then t else nil) ?session s))\n'
+    for key in (selection.get('variables') or {}):
+        b+='maeSetVar('+native.sq(key)+' tbgenVarBefore_'+key+' ?typeValue list('+t+') ?session s)\n'
+    b+='maeSaveSetup(?session s) maeCloseSession(?session s)\nunless(runResult error("simulation/result export failed"))\n'
     return b
 
 
@@ -120,7 +134,7 @@ def read_points(file):
 # Explicit IC618 reader names; no prefix/substring matching (hbxf is not hb).
 RESULT_NAMES={'hb':('hb_fd','hb_td','hb_fi'), 'hbnoise':('hbnoise_pm','hbnoise'),
               'hbxf':('hbxf',), 'pss':('pss_fd','pss_td'), 'pnoise':('pnoise',),
-              'dc':('dc','dcOp'), 'tran':('tran',), 'noise':('noise',)}
+              'dc':('dc','dcOp'), 'tran':('tran',), 'noise':('noise',), 'ac':('ac',)}
 
 
 def result_names(kind):
@@ -141,13 +155,35 @@ def steady_state_reading(log):
     native HB completion and zero-error terminal evidence instead.
     """
     path=Path(log);text=path.read_text(errors='replace') if path.is_file() else ''
+    # Design Studio chain._steady_of (CLI parity): SPCRTRF-15311 fails; Spectre 18.1 confirms the one-tier tstab
+    # with "NN% of the nodes have reached steady-state after ..."; a converged HB without that confirmation
+    # (SPCRTRF-15310 or no message, 18.1 does not always print it) is a warning, as for the CLI measurement.
+    failed='SPCRTRF-15311' in text
     warning=bool(re.search(r'steady-state has not been detected',text,re.I))
-    transient=bool(re.search(r'(?:steady.state (?:has been|is) (?:detected|reached)|steady.state detected)',text,re.I))
-    result={'status':'not_detected' if warning else 'detected' if transient else 'unverified',
-            'detected':transient and not warning,'transient_detected':transient and not warning,
-            'basis':'tstab' if transient and not warning else None,
-            'warning':'HB_STEADY_STATE_NOT_DETECTED' if warning else None,'evidence':str(path)}
-    if warning or transient:return result
+    transient=not failed and bool(_STEADY_POSITIVE.search(text) or
+                                  re.search(r'(?:steady.state (?:has been|is) (?:detected|reached)|steady.state detected)',text,re.I))
+    result={'status':'failed' if failed else 'detected' if transient else 'not_detected' if warning else 'unverified',
+            'detected':transient,'transient_detected':transient,
+            'basis':'tstab' if transient else None,
+            'warning':'HB_STEADY_STATE_FAILED' if failed else 'HB_STEADY_STATE_NOT_DETECTED' if warning else None,
+            'acceptable':transient,'evidence':str(path)}
+    if failed or transient:return result
+    result=_two_tier(text,result)
+    if warning and result['detected']:
+        # An explicit "not detected" message outranks converged two-tier residuals.
+        result.update(detected=False,basis=None)
+    if not result['detected'] and _HB_CONVERGED.search(text):
+        # Converged HB without the tstab confirmation: warning only.
+        result.update(status='not_detected',warning='HB_STEADY_STATE_NOT_DETECTED',acceptable=True)
+    return result
+
+
+_STEADY_POSITIVE=re.compile(r'(?m)^\s*\d+(?:\.\d+)?% of the nodes have reached steady-state after ')
+_HB_CONVERGED=re.compile(r'(?m)^Fundamental frequency is ')
+
+
+def _two_tier(text,result):
+    """Two-tier + linear IC: normalized outer/inner residuals and the zero-error terminal."""
     sections=re.findall(r'Harmonic Balance Steady State Analysis.*?Total time required for hb analysis `hb[^\n]*',text,re.S)
     if not sections:return result
     hb=sections[-1];iterations={}
@@ -167,7 +203,7 @@ def steady_state_reading(log):
         and terminal is not None and terminal[1]=='0' and frequency is not None
         and float(frequency[1])>0)
     result.update(normalized_residuals=residuals,outer_iteration=max(iterations))
-    if ok:result.update(status='converged',detected=True,basis='two_tier_hb_residuals')
+    if ok:result.update(status='converged',detected=True,basis='two_tier_hb_residuals',acceptable=True,warning=None)
     return result
 
 
@@ -244,10 +280,26 @@ def verify_point(point,required,contract=None):
 def execute_run(spec,extra,folder):
     setup=_target(spec);check_unlocked(setup)
     from .effective import effective_spec, expected_conditions, verify_coverage
+    selection=None
+    if spec.get('completeness')=='suite':
+        # one test of the suite, optionally a subset of its corners and run-time variable settings
+        from .suite import test_view
+        selection={'corners':extra.get('corners'),'variables':extra.get('variables') or {}}
+        if selection['corners'] is not None and 'nominal' in selection['corners']:
+            raise ValueError('the Maestro suite has no nominal point: every test runs on its corners')
+        spec=test_view(spec,extra.get('test') or spec['suite']['primary'],corners=selection['corners'])
+        spec['suite_test']['run']=selection
+    elif extra.get('test') not in (None,spec['maestro']['test']) or extra.get('corners') or extra.get('variables'):
+        raise ValueError('test, corner and variable selection belong to a suite testbench')
     if spec.get('hbxf_injection'):
         from .isf import write_stimulus
         write_stimulus(spec)
     effective=effective_spec(spec,setup)
+    if selection:
+        if selection['corners'] is not None:
+            effective['corners']=[c for c in effective['corners'] if c['name'] in selection['corners']]
+            if len(effective['corners'])!=len(selection['corners']):raise ValueError('a selected corner is not enabled for this test in the saved setup')
+        effective['variables'].update({k:str(v) for k,v in selection['variables'].items()})
     expected=expected_conditions(effective)
     _save(folder/'effective-contract.json',effective)
     backup=None
@@ -269,7 +321,7 @@ def execute_run(spec,extra,folder):
         if any(before[k]!=after[k] for k in ['maestro.sdb','active.state','global']) or any(after['test_states'].get(k)!=v for k,v in before['test_states'].items()):raise RuntimeError('original settings changed after run')
         _save(folder/'run-preservation.json',{'status':'passed','backup':str(backup),'original_settings_unchanged':True})
     history,rdb,points=read_points(folder/'points.tsv')
-    issues=[]
+    issues=[];warnings=[]
     wanted_variables=set(effective.get('variables',{})) | {k for c in expected for k in c['variables']}
     required=effective['required']['analyses']
     for p in points:
@@ -278,7 +330,10 @@ def execute_run(spec,extra,folder):
         if hb:
             p['steady_state']=steady_state_reading(Path(p['psf_dir'])/'spectre.out')
             if spec['mode']=='create_new' and 'hb' in required and not p['steady_state']['detected']:
-                issue=p['steady_state']['warning'] or 'HB_STEADY_STATE_UNVERIFIED';issues.append(issue);p['issues'].append(issue);p['completion']['state']='failed'
+                if p['steady_state'].get('acceptable'):
+                    p.setdefault('warnings',[]).append(p['steady_state']['warning']);warnings.append(p['corner']+': '+p['steady_state']['warning'])
+                else:
+                    issue=p['steady_state']['warning'] or 'HB_STEADY_STATE_UNVERIFIED';issues.append(issue);p['issues'].append(issue);p['completion']['state']='failed'
             carrier=carrier_reading(p,hb['parameters'])
             p['carrier']=carrier
             if carrier is None or carrier['magnitude_v']<1e-5:
@@ -291,7 +346,7 @@ def execute_run(spec,extra,folder):
     if not points:issues.append('no result points')
     coverage,coverage_issues=verify_coverage(points,expected,effective['maestro']['test'])
     issues+=coverage_issues
-    result={'schema':'vco-tbgen.run.v1','status':'completed' if not issues else 'failed','history':history,'rdb':rdb,'points':points,'issues':issues,'receipt':receipt,'manifest_path':str(folder/'run.json'),'coverage':coverage,'effective_contract':str(folder/'effective-contract.json')}
+    result={'schema':'vco-tbgen.run.v1','status':'completed' if not issues else 'failed','history':history,'rdb':rdb,'points':points,'issues':issues,'receipt':receipt,'manifest_path':str(folder/'run.json'),'coverage':coverage,'effective_contract':str(folder/'effective-contract.json'),'warnings':warnings}
     _save(folder/'run.json',result);return result
 
 
@@ -326,10 +381,16 @@ def carrier_reading(point,parameters):
     return {'frequency_hz':a['x'],'real_v':voltage.real,'imag_v':voltage.imag,'magnitude_v':magnitude,'definition':'complex P minus N at fundamental; native Fourier coefficient'}
 
 
-def run(materialized,wait=True):
+def run(materialized,wait=True,*,test=None,corners=None,variables=None):
+    """Run the prepared Maestro test.  A suite testbench runs one test (default: its primary test),
+    optionally on some of its corners and with run-time test variables (the analysis profile)."""
     if materialized.get('status')!='prepared':raise ValueError('prepared materialization required')
     if digest(materialized['spec'])!=materialized['spec_hash']:raise ValueError('materialized spec changed')
-    return _locked('run',materialized['spec'],{'materialized':materialized},wait=wait)
+    extra={'materialized':materialized}
+    if test is not None:extra['test']=test
+    if corners:extra['corners']=list(corners)
+    if variables:extra['variables']=dict(variables)
+    return _locked('run',materialized['spec'],extra,wait=wait)
 
 
 def results(run_handle):

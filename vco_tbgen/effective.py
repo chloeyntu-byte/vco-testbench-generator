@@ -98,6 +98,22 @@ def saved_corner_models(active, corner):
     return sorted(models)
 
 
+def corner_model_rows(corner):
+    """Model sections a suite corner carries itself (All tests, Global block)."""
+    models=[]
+    for row in corner.findall('./models/model'):
+        if row.get('enabled','1')=='0':
+            continue
+        if row.findtext('modeltest')!='All' or row.findtext('modelblock')!='Global':
+            raise ValueError('unsupported corner model scope')
+        path=(row.findtext('modelfile') or '').strip()
+        section=(row.findtext('modelsection') or '').strip().strip('"')
+        if not re.fullmatch(r'/[^"#;\r\n]+',path) or not re.fullmatch(r'[A-Za-z0-9_.-]*',section):
+            raise ValueError('unsupported corner model file or section')
+        models.append([os.path.realpath(path),section])
+    return sorted(models)
+
+
 def reported_corner_models(value):
     """Decode the literal corModelSpec emitted for a native point."""
     if not isinstance(value,str):
@@ -110,7 +126,7 @@ def reported_corner_models(value):
         if not isinstance(rows,list) or any(
                 not isinstance(row,list) or len(row)!=2
                 or not isinstance(row[0],str) or not os.path.isabs(row[0])
-                or not isinstance(row[1],str) or not re.fullmatch(r'[A-Za-z0-9_.-]+',row[1])
+                or not isinstance(row[1],str) or not re.fullmatch(r'[A-Za-z0-9_.-]*',row[1])
                 for row in rows):
             return []
         return sorted([os.path.realpath(path),section] for path,section in rows)
@@ -164,13 +180,17 @@ def effective_spec(spec,setup):
         if var.get('enabled','1')!='0' and (not deps or deps[0].get('enabled','1')!='0'):
             result['variables'][(var.text or '').strip()]=var.findtext('value','').strip()
     result['corners']=[]
+    multi_test='suite_test' in spec
     for c in active.findall('./corners/corner'):
         if c.get('enabled','1')=='0':continue
-        if any(e.tag not in ('vars','modelgroupname') for e in c):
+        # a suite setup disables a corner for the tests it does not apply to and gives process corners
+        # their own model sections; single-test setups keep the qualified vars / model-group format
+        if any(e.tag not in (('vars','modelgroupname','disabledtests','models') if multi_test else ('vars','modelgroupname')) for e in c):
             raise ValueError('unsupported corner setting; coverage unknown')
+        if spec['maestro']['test'] in [(e.text or '').strip() for e in c.findall('./disabledtests/test')]:continue
         name=(c.text or '').strip()
         condition={'name':'nominal' if name=='_default' else name,'variables':variables(c)}
-        models=saved_corner_models(active,c)
+        models=saved_corner_models(active,c) or corner_model_rows(c)
         if models:
             condition['models']=models
         result['corners'].append(condition)
@@ -206,7 +226,11 @@ def choices(value):
 
 def expected_conditions(spec):
     rows=[]
-    for c in spec.get('corners') or [{'name':'nominal','variables':{}}]:
+    corners=list(spec.get('corners') or [{'name':'nominal','variables':{}}])
+    # An MCO profile keeps the nominal point of an L-c test beside its three code corners.
+    if (spec.get('mco') or {}).get('keep_nominal') and not any(c['name']=='nominal' for c in corners):
+        corners.insert(0,{'name':'nominal','variables':{}})
+    for c in corners:
         values=dict(spec.get('variables',{}))
         # Used by spec-only tests; effective_spec reads these from saved vars.
         for sweep in spec.get('sweeps',[]):values[sweep['variable']]=' '.join(map(str,sweep['values']))

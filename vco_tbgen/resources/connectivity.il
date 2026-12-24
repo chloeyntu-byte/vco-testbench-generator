@@ -1,4 +1,4 @@
-; Schematic connectivity helpers for physical wires and labels.
+; VCO Studio: physical wires and labels, never fabricated instTerms.
 procedure(vcoStub(cv inst termName netName)
  let((term fig p q wire center ymin ymax pp tfig)
   term=dbFindTermByName(inst~>master termName)

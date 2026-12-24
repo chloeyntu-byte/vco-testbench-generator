@@ -10,18 +10,22 @@ from .catalog import classify_ports
 from .oscillator import lc_hb_defaults
 
 
-def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,design_lab_root=None, completeness=None, delivery=None):
+def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,design_lab_root=None, completeness=None, delivery=None, mco=None):
     """Consume generated manifest/graph/binding/registers plus an exported DUT LCV.
 
     A project input is generated into this owned workspace using an explicitly
     selected Design Lab checkout. The supplied DUT must match that project.
     ``delivery`` holds the L-e options (codes, LUT, pushing/temperature codes,
     supply values, temperatures, offsets, per-code frequency hints).
+    ``mco`` (L-c/L-e) adds the MCO profile: a ``ds.mco_variables.v1`` document,
+    an options mapping or a JSON path (``True`` derives it from the registers).
     """
     if completeness not in (None, 'L-b', 'L-c', 'L-e'):
         raise ValueError('Design Lab fixture spec accepts L-b, L-c or L-e. Use the DUT export for L-a and ISF Explorer for L-d.')
     if delivery is not None and completeness != 'L-e':
         raise ValueError('delivery options belong to L-e')
+    if mco not in (None, False) and completeness not in ('L-c', 'L-e'):
+        raise ValueError('the MCO profile belongs to L-c or L-e')
     project=generated_dir if isinstance(generated_dir,dict) else None
     generated=Path(generated_dir).resolve() if project is None else None
     if project is not None or generated.is_file():
@@ -76,10 +80,16 @@ def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,d
         return spec
     if completeness == 'L-c':
         from .oscillator import install_oscillator
-        return install_oscillator(spec, frequency=str(frequency)+'G', positive='/OUTP', negative='/OUTN')
+        from .mco import install_mco
+        spec = install_oscillator(spec, frequency=str(frequency)+'G', positive='/OUTP', negative='/OUTN')
+        return install_mco(spec, mco) if mco not in (None, False) else spec
     if completeness == 'L-e':
         from .delivery import install_delivery
-        return install_delivery(spec, frequency=str(frequency)+'G', positive='/OUTP', negative='/OUTN', options=delivery)
+        from .mco import delivery_options, install_mco
+        if mco not in (None, False):
+            delivery = delivery_options(spec, delivery, mco)
+        spec = install_delivery(spec, frequency=str(frequency)+'G', positive='/OUTP', negative='/OUTN', options=delivery)
+        return install_mco(spec, mco) if mco not in (None, False) else spec
 
     # Compatibility for callers of the original factory without a level.
     from .isf import analysis_bundle, install_bundle

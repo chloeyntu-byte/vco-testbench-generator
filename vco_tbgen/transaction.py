@@ -187,13 +187,13 @@ def _locked(action,spec,extra=None,wait=True):
         command = prefix + command
     else:
         command = native.wrap_command(command, spec['maestro']['lib'])
-    env=os.environ.copy();env['PYTHONPATH']=str(native.ROOT)+os.pathsep+env.get('PYTHONPATH','');env['PYTHONDONTWRITEBYTECODE']='1'
-    _save(folder/'transaction-command.json',{'command':command,'cwd':str(folder)})
+    env=native.lock_environment();env['PYTHONPATH']=str(native.ROOT)+os.pathsep+env.get('PYTHONPATH','');env['PYTHONDONTWRITEBYTECODE']='1'
+    _save(folder/'transaction-command.json',{'command':command,'cwd':str(native.ROOT)})
     if not wait:
         with (folder/'transaction.log').open('w') as log:
-            p=subprocess.Popen(command,cwd=folder,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            p=subprocess.Popen(command,cwd=native.ROOT,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         return {'schema':'vco-tbgen.run.v1','status':'running','pid':p.pid,'manifest_path':str(folder/'response.json'),'points':[],'issues':[]}
     with (folder/'transaction.log').open('w') as log:
-        p=subprocess.run(command,cwd=folder,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+        p=subprocess.run(command,cwd=native.ROOT,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
     if not (folder/'response.json').exists():raise RuntimeError('transaction failed: '+str(folder)+' rc='+str(p.returncode))
     return json.loads((folder/'response.json').read_text())

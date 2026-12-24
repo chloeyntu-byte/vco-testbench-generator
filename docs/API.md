@@ -35,6 +35,8 @@ Set `mode` to `add_test_to_existing` and specify `maestro.source_test` and an un
 | L-a | `dut_only(dut, cds_lib, workspace=...)` | DUT schematic and symbol interface readback |
 | L-b | Fixture spec with empty analyses | Schematic and config with terminal connectivity evidence |
 | L-c | Oscillator fixture | HB/HBNOISE and qualified carrier frequency, phase noise, and supply power |
+| L-e | `install_delivery(...)` or `from_design_lab(..., completeness="L-e", delivery=OPTIONS)` | L-c plus delivery outputs and code, supply and temperature corners; `delivery_summary(run, spec)` |
+| suite | A work-library request with `--level suite` | Several named tests on one fixture, see the [specification](SPEC.md#suite-several-tests-on-one-fixture-two-back-ends) |
 | L-d | `vco_tbgen.isf` builds the ISF request and installs its test | HB/HBNOISE/HBXF, a selected device injection probe, and saves for the output pair and device |
 
 For L-d, `vco_tbgen.isf.analysis_bundle(...)` reconciles the analysis settings. Use `injection_for_device(device)` with proven D/S terminals, then `install_isf(spec, bundle, injection=..., device=..., supplies=...)` to freeze the test. Use the same planning and materialization APIs below. ISF computations are supplied by the calling application.
@@ -52,21 +54,25 @@ if proposal["status"] == "ready":
         report = results(handle)
 ```
 
-L-b materialization stops with `fixture_ready`. L-c and L-d produce a prepared setup. The CLI commands `plan`, `materialize`, `run` and `results` read JSON files, print JSON and accept `--output PATH` to save it. `materialize --plan PATH` takes a previously saved plan. The CLI returns a nonzero exit code for `failed` and `needs_input` responses.
+L-b materialization stops with `fixture_ready`. The other levels produce a prepared setup. `run(receipt, test=..., corners=..., variables=...)` selects one test of a suite; `vco_tbgen.spectre.run(spec, test, corners=..., output=...)` and `vco_tbgen.spectre.netlist(...)` are the command-line Spectre back end. `from_design_lab(..., mco=...)` or `install_mco(spec, options)` adds the MCO profile. The CLI commands `plan`, `materialize`, `run` and `results` read JSON files, print JSON and accept `--output PATH` to save it. `materialize --plan PATH` takes a previously saved plan. The CLI returns a nonzero exit code for `failed` and `needs_input` responses.
 
 ## Native runtime
 
+The variables below take precedence over the [site file](SITE.md), which can hold the same settings.
+
 | Setting | Default and purpose |
 | --- | --- |
-| `runtime.virtuoso` | `TBGEN_VIRTUOSO`, then `virtuoso` from `PATH` |
-| `runtime.environment_script` | `TBGEN_ENVIRONMENT_SCRIPT`, then inherited shell environment. Use an absolute script path to source project-specific setup. |
+| `runtime.virtuoso` | `TBGEN_VIRTUOSO`, then the site file, then `virtuoso` from `PATH` |
+| `runtime.environment_script` | `TBGEN_ENVIRONMENT_SCRIPT`, then the site file, then the inherited shell environment. Use an absolute script path to source project-specific setup. |
 | `runtime.timeout_seconds` | Native child timeout, default 1800 seconds |
 | `runtime.min_free_bytes` | Native disk threshold, at least 2 GiB |
 | `TBGEN_RUN_ROOT` | Artifacts for library and cell reads when no workspace is supplied. Defaults to a per-user cache. |
+| `TBGEN_SPECTRE`, `TBGEN_SPECTRE_WRAPPER` | Spectre executable and argv prefix (shell-quoted) of the command-line back end |
+| `TBGEN_SITE` | Site file; empty means none |
 
 For calls through an ISF host that shares a Cadence setup script between tools, specify `runtime.environment_script` or `TBGEN_ENVIRONMENT_SCRIPT` at both stages.
 
-`TBGEN_COMMAND_TEMPLATE` optionally wraps native requests in a site command. By default the worker executes directly. The value is a JSON array of arguments. A single `{command}` argument expands into the original executable and its arguments. Each `{library}` argument expands to the library name. Expansion preserves argument boundaries and uses no shell interpolation. For example, if your site provides a lock wrapper:
+`TBGEN_COMMAND_TEMPLATE` optionally wraps native requests in a site command. By default the worker executes directly. The value is a JSON array of arguments. A single `{command}` argument expands into the original executable and its arguments. `{library}` inside an argument expands to the library name. Expansion preserves argument boundaries and uses no shell interpolation. For example, if your site provides a lock wrapper:
 
 ```sh
 export TBGEN_COMMAND_TEMPLATE='["site-lock", "--library", "{library}", "--", "{command}"]'
@@ -76,4 +82,4 @@ Use a wrapper that waits for the child and returns its exit status. For a materi
 
 ## Tests
 
-Run offline checks with `python -B -m unittest discover -s tests -v`. Native integration checks are opt-in via `TBGEN_NATIVE=1`. Supply a locally qualified L-d create spec in `TBGEN_NATIVE_SPEC` with a decimal register and a supply driven by a numeric design variable. For multi-PDK replay use the per-profile L-d specs described in the [specification](SPEC.md#run-and-evidence). The existing-setup tests additionally use `TBGEN_PHASE2_NATIVE=1`, an owned `TBGEN_PHASE2_ROOT`, a user-provided copyable Maestro fixture spec in `TBGEN_EXISTING_SPEC`, and `TBGEN_EXISTING_WAVE_NODE` for the source test's saved HB voltage. Map the copyable setup’s dependencies in `cds.lib`. The source setup should include a qualified HB/HBNOISE/HBXF test and an enabled inherited noise analysis. Use disposable fixtures for all native tests.
+Run the offline checks with `python tools/run_tests.py`, or `python -B -m unittest discover -s tests -v` in one process. Native integration checks are opt-in via `TBGEN_NATIVE=1`. Supply a locally qualified L-d create spec in `TBGEN_NATIVE_SPEC` with a decimal register and a supply driven by a numeric design variable. For multi-PDK replay use the per-profile L-d specs described in the [specification](SPEC.md#run-and-evidence). The existing-setup tests additionally use `TBGEN_PHASE2_NATIVE=1`, an owned `TBGEN_PHASE2_ROOT`, a user-provided copyable Maestro fixture spec in `TBGEN_EXISTING_SPEC`, and `TBGEN_EXISTING_WAVE_NODE` for the source test's saved HB voltage. Map the copyable setup’s dependencies in `cds.lib`. The source setup should include a qualified HB/HBNOISE/HBXF test and an enabled inherited noise analysis. Use disposable fixtures for all native tests.

@@ -51,10 +51,13 @@ def drop_unconnected_drivers(data):
 def to_spec(request, *, completeness='L-c'):
     if request.get('schema') != SCHEMA:
         raise ValueError('Expected ' + SCHEMA)
-    if completeness not in ('L-b', 'L-c', 'L-e'):
-        raise ValueError('TB requests support L-b, L-c and L-e')
-    if 'delivery' in request and completeness != 'L-e':
+    suite = completeness == 'suite'
+    if completeness not in ('L-b', 'L-c', 'L-e', 'suite'):
+        raise ValueError('TB requests support L-b, L-c, L-e and suite')
+    if 'delivery' in request and completeness not in ('L-e', 'suite'):
         raise ValueError('Delivery options require L-e')
+    if request.get('mco') not in (None, False) and completeness not in ('L-c', 'L-e', 'suite'):
+        raise ValueError('The MCO profile requires L-c or L-e')
     data = copy.deepcopy(request)
     dut, target = data['dut'], data['maestro']
     if dut['lib'] != target['lib'] or dut['cell'] == target['cell'] or target['view'] != 'maestro':
@@ -94,6 +97,14 @@ def to_spec(request, *, completeness='L-c'):
         source['dropped_sources'] = dropped
     if data.get('lock_command'):
         source['lock_command'] = data['lock_command']
+    if data.get('spectre_lock_command'):
+        # lock prefix of command-line solver runs (no library access, so no library lock)
+        source['spectre_lock_command'] = data['spectre_lock_command']
+    if data.get('netlist'):
+        # the DUT netlist of the command-line Spectre back end (Design Studio generated directory)
+        source['netlist'] = copy.deepcopy(data['netlist'])
+        if data['netlist'].get('generated_dir'):
+            source['generated_dir'] = data['netlist']['generated_dir']
     spec = dict(schema='vco-tbgen.spec.v1', completeness='L-b', mode='create_new',
                 workspace=data['workspace'], cds_lib=data['cds_lib'], library_path=data['library_path'],
                 dut=dut, maestro=target, ports=ports, supplies=supplies, controls=data.get('controls', []),
@@ -118,17 +129,29 @@ def to_spec(request, *, completeness='L-c'):
             value = supplies[0]['value']
             vdd = float(variables[value] if value in variables else value)
             spec['initial_conditions'] = {positive: vdd + .0005, negative: vdd - .0005}
+        if suite and data.get('initial_conditions'):
+            # the structure's start-up kick (node or DUT.node -> value or expression of the variables)
+            spec['initial_conditions'] = copy.deepcopy(data['initial_conditions'])
         args = dict(frequency=str(frequency), positive='/' + positive, negative='/' + negative)
-        if completeness == 'L-e':
+        if completeness in ('L-e', 'suite'):
             from .delivery import install_delivery
             options = dict(data.get('delivery', {}))
             options.setdefault('offsets_hz', offsets)
+            if data.get('mco') not in (None, False):
+                from .mco import delivery_options
+                options = delivery_options(spec, options, data['mco'])
             spec = install_delivery(spec, **args, options=options)
             if type(harmonics) is not int or harmonics < 1:
                 raise ValueError('HB harmonics must be a positive integer')
             spec['analyses'][0]['parameters'].update(HBHarm1=str(harmonics), maxharms=[str(harmonics)])
         else:
             spec = install_oscillator(spec, **args, offsets_hz=offsets, harmonics=harmonics)
+        if data.get('mco') not in (None, False):
+            from .mco import install_mco
+            spec = install_mco(spec, data['mco'])
+        if suite:
+            from .suite import install_suite
+            spec = install_suite(spec, structure=data.get('structure'), analysis=analysis, pvt=data.get('pvt'))
     errors = validate(spec)
     if errors:
         raise ValueError('\n'.join(errors))

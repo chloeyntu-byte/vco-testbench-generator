@@ -1,6 +1,6 @@
 # User-provided PDK bindings
 
-A binding records the local OA masters and Spectre model includes used by your DUT. Keep your binding, model files and OA libraries in your own environment. The [generic binding](../examples/generic-binding.json) demonstrates the format with fictional `example_pdk`, `nch`, `pch` and a placeholder model path.
+A binding records the local OA masters and Spectre model includes used by your DUT. Keep your binding, model files and OA libraries in your own environment, for example under `private/` ([personal files](SITE.md#personal-files)). The [generic binding](../examples/generic-binding.json) demonstrates the format with fictional `example_pdk`, `nch`, `pch` and a placeholder model path.
 
 ## Fields
 

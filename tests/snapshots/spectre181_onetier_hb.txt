@@ -1,0 +1,29 @@
+Harmonic Balance Steady State Analysis `hb': estimated fund = 5 GHz
+    hb: time = 1.528 ns     (2.5 %), step = 2.877 ps    (4.71 m%)
+    hb: time = 4.577 ns     (7.5 %), step = 3.15 ps     (5.16 m%)
+    hb: time = 7.63 ns     (12.5 %), step = 3.274 ps    (5.37 m%)
+99% of the nodes have reached steady-state after 10.1844 ns.
+    hb: time = 10.68 ns    (17.5 %), step = 814.7 fs    (1.34 m%)
+The Estimated oscillating frequency from Tstab Tran is = 4.94158 GHz . 
+
+Total time required for tstab analysis `hb': CPU = 5.60584 s, elapsed = 5.60932 s.
+********** iter = 3 **********
+Delta Norm=5.43e-01  at node DUT.Active_TOP.ISRC.CB.la:1  harm=(2)
+Resd Norm=8.79e-03  at node DUT.Active_TOP.GM.MN1:int_s  harm=(2)
+Frequency= 4.9425e+09 Hz, delta f= -4.64e+02
+
+
+*************************************************
+Fundamental frequency is 4.94247 GHz.
+*************************************************
+
+CPU time=0 s
+
+
+Opening the PSF file ../psf/hb.td.pss_hb.tran ...
+
+Opening the PSF file ../psf/hb.fd.pss_hb ...
+
+Opening the PSF file ../psf/hb.fi.pss_hb ...
+Total time required for hb analysis `hb': CPU = 5.8289 s, elapsed = 5.86188 s.
+spectre completes with 0 errors, 4 warnings, and 0 notices.

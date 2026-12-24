@@ -1,10 +1,9 @@
 """Read-only OA catalog and port interpretation."""
-import os
 import re
 from pathlib import Path
-from . import native
+from . import native, site
 
-RUN_ROOT=Path(os.environ['TBGEN_RUN_ROOT']) if 'TBGEN_RUN_ROOT' in os.environ else Path.home() / '.cache' / 'vco-tbgen'
+RUN_ROOT=site.run_root()
 
 def _read_worker(body,cds_lib,kind,workspace):
     folder=native.new_folder(workspace or RUN_ROOT,kind)

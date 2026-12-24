@@ -1,4 +1,4 @@
-"""Transaction worker launched through the configured command wrapper, when set."""
+"""Private transaction entry, always launched by transaction._locked, inside the site's lock command if one is set."""
 import json
 from pathlib import Path
 import sys

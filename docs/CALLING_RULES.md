@@ -11,7 +11,7 @@ This page is the contract for any program that calls VCO TB Generator: a design 
 
 Hosts should read `vco_tbgen.__version__` and refuse major versions they were not written for. Within a major version, the public names below keep their signatures and response schemas.
 
-Public names (from `vco_tbgen`): `plan`, `validate`, `materialize`, `run`, `results`, `browse_libraries`, `describe_cell`, `classify_ports`, `dut_only`, `from_design_lab`, `lc_hb_defaults`, `install_oscillator`, `plan_session_add`, `materialize_session_add`, `analysis_bundle`, `install_bundle`, and the `isf` module. Other modules are internal.
+Public names (from `vco_tbgen`): `plan`, `validate`, `materialize`, `run`, `results`, `browse_libraries`, `describe_cell`, `classify_ports`, `dut_only`, `from_design_lab`, `lc_hb_defaults`, `install_oscillator`, `install_delivery`, `delivery_summary`, `install_suite`, `install_mco`, `plan_session_add`, `materialize_session_add`, `analysis_bundle`, `install_bundle`, and the `isf`, `suite` and `spectre` modules. Other modules are internal.
 
 ## 2. Pick the completeness level
 
@@ -21,8 +21,10 @@ Public names (from `vco_tbgen`): `plan`, `validate`, `materialize`, `run`, `resu
 | L-b | You need a schematic fixture and config | Schematic + config, connectivity evidence |
 | L-c | You need oscillator performance | HB + HBNOISE, f0, phase noise and supply power outputs |
 | L-d | You run ISF analysis | L-c plus HBXF, a probe across the selected device's D/S terminals, and saves for the output pair and device |
+| L-e | You accept a finished design | L-c plus delivery outputs and corners for every code, supply pushing and temperature drift |
+| suite | You need several tests on one fixture, or the same test in Maestro and command-line Spectre | Named tests, corner groups and analysis profiles |
 
-A host asks for the lowest level it needs. ISF-specific parts (HBXF, injection probe, device saves) are created only through `vco_tbgen.isf`; L-a to L-c never add them. HB, HBNOISE and HBXF always share one fundamental, harmonic count, output pair and offset list (`analysis_bundle`).
+A host asks for the lowest level it needs. ISF-specific parts (HBXF, injection probe, device saves) are created only through `vco_tbgen.isf`; the other levels never add them. HB, HBNOISE and HBXF always share one fundamental, harmonic count, output pair and offset list (`analysis_bundle`).
 
 ## 3. Follow the lifecycle
 
@@ -42,7 +44,7 @@ request ──> plan (offline) ──> materialize (native) ──> run ──> 
 - **New fixtures (create mode)** go into a library inside a workspace the caller owns. Never point `workspace` at a shared or PDK library.
 - **Existing Maestro setups (add-test mode)** must be closed in Virtuoso, or the host must use the live-session pair `plan_session_add` / `materialize_session_add` after an explicit user confirmation in that window. The generator backs up the setup, adds only the new test, reads it back, verifies that the original tests, variables, corners and sweeps are unchanged, and restores the backup on failure.
 - The generator refuses to write when it finds an OA lock or a read-only session. Hosts must not delete lock files to get past this.
-- Serialize writes to the same library. Sites with shared simulators or libraries set `TBGEN_COMMAND_TEMPLATE` (see the [API reference](API.md#native-runtime)) so the whole transaction, from backup through verification, runs inside the site lock.
+- Serialize writes to the same library. Sites with shared simulators or libraries set `command_template` in the [site file](SITE.md) or `TBGEN_COMMAND_TEMPLATE` so the whole transaction, from backup through verification, runs inside the site lock.
 - Native steps need at least 2 GiB free disk (`runtime.min_free_bytes`).
 
 ## 5. Responses and exit codes

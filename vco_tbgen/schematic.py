@@ -109,8 +109,50 @@ def create_tb(spec,folder):
     return b,expected
 
 
-def verify_connectivity(folder, expected):
-    actual = [row.split('\t') for row in (Path(folder) / 'connectivity.tsv').read_text().splitlines()]
+def design_connectivity(folder, cell):
+    return Path(folder) / ('connectivity-' + cell + '.tsv')
+
+
+def create_design(spec, design, folder):
+    """Schematic and config of a stand-alone test fixture: a suite test whose design is its own small cell beside
+    the testbench cell (a capacitor bank alone with its sources).  Returns the SKILL and the expected connections;
+    the helpers of ``create_tb`` are already loaded."""
+    lib = spec['maestro']['lib']; cell = design['cell']
+    b = 'when(ddGetObj('+sq(lib)+' '+sq(cell)+') error('+sq('Refusing existing fixture cell '+cell)+'))\n'
+    b += 'cv=dbOpenCellViewByType('+sq(lib)+' '+sq(cell)+' "schematic" "schematic" "w")\n'+guard('cv', 'fixture create failed')
+    expected = []
+    sources = [row for row in design['instances'] if row['master'][0] == 'analogLib']
+    for index, row in enumerate(design['instances']):
+        # sources in one row, the fixture cells far below and apart: the pin stubs of two instances never touch
+        if row in sources:
+            x, y = sources.index(row) * 6, 0
+        else:
+            x, y = (index - len(sources)) * 80, -60
+        ml, mc, mv = row['master']
+        b += 'master=dbOpenCellViewByType('+sq(ml)+' '+sq(mc)+' '+sq(mv)+' "" "r")\n'+guard('master', 'missing master '+mc)
+        b += 'i=dbCreateInst(cv master '+sq(row['name'])+' list('+str(x)+' '+str(y)+') "R0")\n'+guard('i', 'instance create failed')
+        if row not in sources:
+            names = 'list(' + ' '.join(sq(term) for term in row['terminals']) + ')'
+            b += guard('length(master~>terminals)=='+str(len(row['terminals']))+
+                       ' && forall(term master~>terminals member(term~>name '+names+'))',
+                       'The symbol terminals of '+mc+' differ from the request')
+        for term, net in row['terminals'].items():
+            net = 'gnd!' if net in ['0', 'gnd!'] else net
+            b += 'vcoStub(cv i '+sq(term)+' '+sq(net)+')\n'; expected.append([row['name'], term, net])
+        for key, value in row.get('properties', {}).items():
+            b += 'dbReplaceProp(i '+sq(key)+' "string" '+sq(value)+')\n'
+    b += 'schCheck(cv)\n'+guard('dbSave(cv)', 'fixture save failed')+'dbClose(cv)\n'
+    b += 'cv=dbOpenCellViewByType('+sq(lib)+' '+sq(cell)+' "schematic" "" "r")\no=outfile('+sq(design_connectivity(folder, cell))+')\nforeach(inst cv~>instances foreach(it inst~>instTerms fprintf(o "%s\\t%s\\t%s\\n" inst~>name it~>name it~>net~>name))) close(o) dbClose(cv)\n'
+    b += 'h=hdbOpen('+sq(lib)+' '+sq(cell)+' "config" "w")\n'+guard('h', 'fixture config create failed')
+    for call in ['hdbSetTopCellViewName(h '+sq(lib)+' '+sq(cell)+' "schematic")', 'hdbSetDefaultViewListString(h "spectre veriloga schematic")',
+                 'hdbSetDefaultStopListString(h "spectre veriloga")', 'hdbSave(h)']:
+        b += guard(call, 'fixture config write failed')
+    b += 'hdbClose(h)\n'
+    return b, expected
+
+
+def verify_connectivity(folder, expected, file=None):
+    actual = [row.split('\t') for row in Path(file or Path(folder) / 'connectivity.tsv').read_text().splitlines()]
     def bit_connections(rows):
         for instance, terminal, net in rows:
             terminals = expand_bus(terminal)

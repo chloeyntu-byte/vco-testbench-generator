@@ -19,9 +19,26 @@ class RequiredContract(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d)/'spectre.out';p.write_text('Spectre completes with 0 errors.\n')
    self.assertEqual(steady_state_reading(p)['status'],'unverified')
+   # SPCRTRF-15311 fails the point (Design Studio chain._steady_of).
    p.write_text('WARNING (SPCRTRF-15311): Steady-state has not been detected after 60 ns.\nSpectre completes with 0 errors.\n')
-   self.assertEqual(steady_state_reading(p)['warning'],'HB_STEADY_STATE_NOT_DETECTED')
-   self.assertFalse(steady_state_reading(p)['detected'])
+   self.assertEqual(steady_state_reading(p)['warning'],'HB_STEADY_STATE_FAILED')
+   self.assertFalse(steady_state_reading(p)['detected']);self.assertFalse(steady_state_reading(p)['acceptable'])
+   # SPCRTRF-15310 without a converged HB: not detected, not acceptable.
+   p.write_text('WARNING (SPCRTRF-15310): Steady-state has not been detected after 60 ns.\nSpectre completes with 0 errors.\n')
+   r=steady_state_reading(p);self.assertEqual((r['warning'],r['detected'],r['acceptable']),('HB_STEADY_STATE_NOT_DETECTED',False,False))
+ def test_spectre181_onetier_steady_state(self):
+  # Real Spectre 18.1 one-tier HB log (an L-c nominal point).
+  real=(Path(__file__).resolve().parent/'snapshots/spectre181_onetier_hb.txt').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d)/'spectre.out';p.write_text(real);r=steady_state_reading(p)
+   self.assertEqual((r['status'],r['detected'],r['basis']),('detected',True,'tstab'))
+   # No confirmation line but a converged HB (18.1 does not always print it): a warning, not a failure.
+   p.write_text(real.replace('99% of the nodes have reached steady-state after 10.1844 ns.\n',''));r=steady_state_reading(p)
+   self.assertEqual((r['status'],r['detected'],r['acceptable'],r['warning']),('not_detected',False,True,'HB_STEADY_STATE_NOT_DETECTED'))
+   p.write_text(real.replace('Fundamental frequency is','Fund').replace('99% of the nodes','none of the nodes'))
+   self.assertFalse(steady_state_reading(p)['acceptable'])
+   p.write_text(real+'WARNING (SPCRTRF-15311): steady state failed\n')
+   self.assertEqual(steady_state_reading(p)['status'],'failed')
  def test_two_tier_requires_complete_converged_residuals(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d)/'spectre.out'

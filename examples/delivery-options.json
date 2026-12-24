@@ -1,0 +1,85 @@
+{
+  "codes": "all",
+  "lut": {
+    "0": {
+      "aux": 0
+    },
+    "1": {
+      "aux": 1
+    },
+    "2": {
+      "aux": 2
+    },
+    "3": {
+      "aux": 3
+    },
+    "4": {
+      "aux": 4
+    },
+    "5": {
+      "aux": 5
+    },
+    "6": {
+      "aux": 6
+    },
+    "7": {
+      "aux": 7
+    },
+    "8": {
+      "aux": 8
+    },
+    "9": {
+      "aux": 9
+    },
+    "10": {
+      "aux": 10
+    },
+    "11": {
+      "aux": 11
+    },
+    "12": {
+      "aux": 12
+    },
+    "13": {
+      "aux": 13
+    },
+    "14": {
+      "aux": 14
+    },
+    "15": {
+      "aux": 15
+    }
+  },
+  "frequency_hints_hz": {
+    "0": 8200000000,
+    "8": 9500000000,
+    "15": 11400000000
+  },
+  "push_codes": [
+    0,
+    8,
+    15
+  ],
+  "temp_codes": [
+    0,
+    8,
+    15
+  ],
+  "vdd_factors": [
+    0.95,
+    1.0,
+    1.05
+  ],
+  "temperatures_c": [
+    -40,
+    27,
+    125
+  ],
+  "offsets_hz": [
+    10000.0,
+    100000.0,
+    1000000.0,
+    10000000.0
+  ],
+  "_note": "Example L-e options for a 4-bit main and a 4-bit aux register: aux follows main; the frequency hints are invented."
+}

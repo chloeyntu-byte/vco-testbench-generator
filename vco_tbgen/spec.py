@@ -36,6 +36,11 @@ def validate(spec):
             for i,val in enumerate(value):check(val,node.get('items',{}),path+'/'+str(i))
     check(spec,schema,'')
     if errors:return errors
+    if spec.get('completeness')=='suite':
+        # a suite is an L-e delivery spec (its primary test) plus the sealed multi-test plan
+        from .suite import delivery_view, suite_errors
+        return validate(delivery_view(spec))+suite_errors(spec) if isinstance(spec.get('suite'),dict) else ['/suite: required for the suite level']
+    if 'suite' in spec:return ['/suite: the multi-test plan belongs to the suite level']
     for key in ['workspace','cds_lib','library_path']:
         if not Path(spec[key]).is_absolute():errors.append('/'+key+': absolute path required')
     for row in [spec['dut'],spec['maestro']]:
@@ -110,6 +115,9 @@ def validate(spec):
             errors.extend(delivery_errors(spec))
     elif level == 'L-d' and (not injection or not spec.get('analysis_bundle')):
         errors.append('/completeness: L-d requires an ISF bundle with a selected D-S injection')
+    if 'mco' in spec:
+        from .mco import mco_errors
+        errors.extend(mco_errors(spec))
     if level != 'L-e' and 'delivery' in spec:
         errors.append('/delivery: the delivery plan belongs to L-e')
     unsupported = {a['kind'] for a in spec['analyses']} & {'pss', 'pnoise', 'tran'}
