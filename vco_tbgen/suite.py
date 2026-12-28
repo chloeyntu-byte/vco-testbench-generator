@@ -40,6 +40,7 @@ PROFILES = {
 }
 HARMS = 'VCO_HB_HARMS'
 TSTAB = 'VCO_HB_TSTAB'
+OVERSAMPLE = 'VCO_HB_OVERSAMPLE'
 F_GUESS = 'VCO_F_GUESS'
 F0_REF = 'VCO_F0_REF'
 START_STOP = 'VCO_START_STOP'
@@ -86,8 +87,12 @@ def indicator(variable, index):
 def normalize_structure(structure, spec):
     """Validate the request's ``structure`` section against the fixture; returns the normalized copy.
 
-    ``None`` (a request without the section) is a structure without a 2f scheme and with a self-biased
+    ``None`` (a request without the section) is a structure without common-mode modes and with a self-biased
     core: only the tests every oscillator has.
+
+    ``two_f.scheme`` is optional.  A request that states it keeps its meaning (``none``: no ``CM2F_AC``).
+    Without it the circuit decides: a non-empty ``cm_modes`` adds ``CM2F_AC`` and the Z2 outputs, and the
+    swept register is ``two_f.sweep_register`` or follows from the bank of register ``aux``.
     """
     data = copy.deepcopy(structure or {})
     known = {'family', 'variant', 'bias', 'two_f', 'cm_modes', 'dm_mode', 'tail_r', 'internal_nodes', 'core', 'note',
@@ -109,21 +114,26 @@ def normalize_structure(structure, spec):
         replica = bias.get('replica')
         if replica is not None:
             _check_replica(replica, spec)
-    two_f = data.setdefault('two_f', {})
-    if isinstance(two_f, str):
-        two_f = data['two_f'] = {'scheme': two_f}
-    two_f.setdefault('scheme', 'none')
-    if two_f['scheme'] not in TWO_F_SCHEMES:
+    two_f = data.get('two_f')
+    if two_f is None:
+        two_f = {}
+    elif isinstance(two_f, str):
+        two_f = {'scheme': two_f}
+    data['two_f'] = two_f
+    named = 'scheme' in two_f
+    if not named and not data.get('cm_modes'):
+        two_f['scheme'] = 'none'
+    if 'scheme' in two_f and two_f['scheme'] not in TWO_F_SCHEMES:
         raise ValueError('structure.two_f.scheme must be one of ' + ' | '.join(TWO_F_SCHEMES))
     registers = {r['name'].replace('REG_', '', 1): r for r in spec.get('registers', [])}
     swept = two_f.get('sweep_register')
-    if two_f['scheme'] == 'aux_per_code' and swept is None and 'aux' in registers:
+    if two_f.get('scheme') == 'aux_per_code' and swept is None and 'aux' in registers:
         swept = two_f['sweep_register'] = 'aux'
     if swept is not None and swept not in registers:
         raise ValueError('structure.two_f.sweep_register %s is not a register of the testbench' % swept)
     internal = data.setdefault('internal_nodes', {})
     modes = data.get('cm_modes') or []
-    if two_f['scheme'] != 'none' and not modes:
+    if two_f.get('scheme', 'none') != 'none' and not modes:
         raise ValueError('structure.cm_modes: a 2f scheme needs at least one mode')
     names = set()
     for mode in modes + ([data['dm_mode']] if data.get('dm_mode') else []):
@@ -162,7 +172,27 @@ def normalize_structure(structure, spec):
         names = [bank_test_name(row['register']) for row in banks]
         if len(names) != len(set(names)):
             raise ValueError('structure.banks: one description per register')
+    if 'scheme' not in two_f and 'sweep_register' not in two_f and 'aux' in registers:
+        if _aux_returns_to_common_mode(banks or []):
+            two_f['sweep_register'] = 'aux'
     return data
+
+
+def _aux_returns_to_common_mode(banks):
+    """Is the bank of register ``aux`` swept in ``CM2F_AC``, from the terminals of its native cell: a
+    single-ended bank (second terminal ``RTN``, a return only) tunes the common-mode path and is; a
+    differential bank (``N``) is part of the tank and is not.  Anything else is an error."""
+    bank = next((row for row in banks if row['register'] == 'aux'), None)
+    seconds = {re.sub(r'^B\d+_', '', name) for name, role in bank['maestro']['terminals'].items()
+               if role == 'n'} if bank else set()
+    if seconds == {'RTN'}:
+        return True
+    if seconds == {'N'}:
+        return False
+    raise ValueError('structure.two_f.sweep_register: required without two_f.scheme when the testbench has a register '
+                     'aux (%s); give "aux" if CM2F_AC sweeps it, null if not'
+                     % ('its bank cell has neither an RTN nor an N terminal' if bank else
+                        'structure.banks does not describe its bank'))
 
 
 def bank_test_name(register):
@@ -348,8 +378,10 @@ def applicable_tests(structure, spec):
     for name in TEST_ORDER:
         applies, reason = True, 'every oscillator'
         if name == 'CM2F_AC':
-            applies = structure['two_f']['scheme'] != 'none'
-            reason = ('2f scheme ' + structure['two_f']['scheme']) if applies else 'the structure declares no 2f scheme'
+            scheme = structure['two_f'].get('scheme')
+            applies = scheme != 'none'
+            reason = ('the structure declares no 2f scheme' if not applies else
+                      'the structure declares common-mode modes' if scheme is None else '2f scheme ' + scheme)
         elif name == 'BIAS_DC':
             if structure['bias']['scheme'] != 'current_source':
                 applies, reason = False, 'the core is self-biased (no bias mirror)'
@@ -426,6 +458,68 @@ def hb_extracts(positive, negative, supplies, registers):
     return rows, powers
 
 
+def source_outputs(spec, structure):
+    """DC current and power of the sources that are not supplies: every control source (bias, tuning voltage) and
+    every register, whose ideal Verilog-A outputs drive the control pins (the gate leakage of the switches they turn
+    on is supplied there, not by a supply source).  Same names in both back ends, ``VCO_HB_<name>_IDC_A`` /
+    ``_PDC_W`` with the instance name (``VBIAS_SRC``, ``REG_main``); a register is the sum over its bits.  They are
+    not part of ``VCO_HB_PDC_TOTAL_W`` (the supplies).  Returns (output rows, extraction definitions, Spectre
+    save names for the Maestro netlist)."""
+    rows, extract, saves = [], {}, []
+    negative_ground = ('0', 'gnd!', '/0', '/gnd!')
+
+    def terms(net, negative):
+        """(OCEAN, extraction) of the DC voltage of ``net`` against ``negative``."""
+        oc = 'real(value(getData(%s ?result "hb_fd") 0))' % _q('/' + net.lstrip('/'))
+        py = 'real(hbv(%s,0))' % _q('/' + net.lstrip('/'))
+        if negative not in negative_ground:
+            oc = '(%s-real(value(getData(%s ?result "hb_fd") 0)))' % (oc, _q('/' + negative.lstrip('/')))
+            py = '(%s-real(hbv(%s,0)))' % (py, _q('/' + negative.lstrip('/')))
+        return oc, py
+
+    def save(name):
+        word = name.replace('<', '\\<').replace('>', '\\>')
+        if word not in saves and name not in negative_ground:
+            saves.append(word)
+
+    def add(name, branches, text):
+        """branches: [(net, negative, OCEAN current, extraction current)], currents positive into the source."""
+        currents_oc, currents_py, powers_oc, powers_py = [], [], [], []
+        for net, negative, current_oc, current_py in branches:
+            voltage_oc, voltage_py = terms(net, negative)
+            currents_oc.append(current_oc)
+            currents_py.append(current_py)
+            powers_oc.append('%s*%s' % (voltage_oc, current_oc))
+            powers_py.append('%s*%s' % (voltage_py, current_py))
+            save(net.lstrip('/'))
+            save(negative.lstrip('/'))
+        for suffix, unit, oc, py, what in (
+                ('_IDC_A', 'A', currents_oc, currents_py, 'DC current delivered by %s, positive into DUT'),
+                ('_PDC_W', 'W', powers_oc, powers_py, 'DC power delivered by %s; excludes RF exchange')):
+            output = 'VCO_HB_' + name + suffix
+            # OCEAN: a lone current term goes without the inner brackets (SKILL returns nil for "(0-(f(x)))")
+            lone = len(oc) == 1 and suffix == '_IDC_A'
+            rows.append(_output(output, '0-%s' % oc[0] if lone else '(0-(%s))' % '+'.join(oc), unit, what % text))
+            extract[output] = '(0-(%s))' % '+'.join(py)
+
+    for src in spec.get('controls', []):
+        terminal = '/' + src['name'].lstrip('/') + '/PLUS'
+        add(src['name'], [(src['positive'], src['negative'],
+                           'real(value(getData(%s ?result "hb_fd") 0))' % _q(terminal), 'real(hbi(%s,0))' % _q(terminal))],
+            'control source ' + src['name'])
+        save(src['name'].lstrip('/') + ':p')
+    for reg in spec.get('registers', []):
+        width, branches = reg['width'], []
+        for bit, net in enumerate(reg['members_lsb_first']):
+            # terminal index of the register instance in the netlist: bits<width-1> .. bits<0>, vdd, vss
+            terminal = '%s:%d' % (reg['name'], width - bit)
+            branches.append((net, reg['vss'], 'real(value(getData(%s ?result "hb_fd") 0))' % _q(terminal),
+                             'real(hbi(%s,0))' % _q(terminal)))
+            save(terminal)
+        add(reg['name'], branches, 'the bit outputs of register ' + reg['name'])
+    return rows, extract, saves
+
+
 def noise_extracts(positive, negative, offsets, powers):
     p, n = _q(positive), _q(negative)
     amplitude = 'mag(hbv(%s,1)-hbv(%s,1))' % (p, n)
@@ -450,7 +544,7 @@ def z2_outputs(spec, structure):
     rows, extract, saves = [], {}, []
     core = structure.get('core') or []
     modes = structure.get('cm_modes') or []
-    if structure['two_f']['scheme'] == 'none' or not core or not modes:
+    if structure['two_f'].get('scheme') == 'none' or not core or not modes:
         return rows, extract, saves
     mode = modes[0]
     ww = sum(w * w for w in mode['nodes'].values())
@@ -531,15 +625,16 @@ def _required(analyses, outputs, saves, optional=()):
                 saves=[s['name'] for s in saves])
 
 
-def cm2f_points(spec, structure):
+def cm2f_points(spec, structure, dm=False):
     """[(index, excitation, mode)] of the CM2F_AC test, the order of Design Studio cmtest.code_table:
-    passive for every mode (plus the differential mode when a register is swept), active for the design
-    mode.  Without a separate logic rail only the active point exists."""
+    passive for every mode (plus the differential mode when a register is swept, or when the request asks
+    for it: ``analysis.cm2f_dm``), active for the design mode.  Without a separate logic rail only the
+    active point exists."""
     modes = structure['cm_modes']
     points = []
     if passive_ready(spec):
         points += [('passive', m) for m in modes]
-        if structure['two_f'].get('sweep_register'):
+        if structure['two_f'].get('sweep_register') or dm:
             points.append(('dm', _dm_mode(spec, structure)))
     points.append(('active', modes[0]))
     return [(i, kind, mode) for i, (kind, mode) in enumerate(points)]
@@ -554,7 +649,10 @@ def _dm_mode(spec, structure):
 
 
 def _cm2f_test(spec, structure, analysis):
-    points = cm2f_points(spec, structure)
+    dm = analysis.get('cm2f_dm', False)
+    if type(dm) is not bool:
+        raise ValueError('analysis.cm2f_dm: true or false')
+    points = cm2f_points(spec, structure, dm)
     lo, hi, dec = (analysis.get('cm2f_' + k, d) for k, d in (('lo', 0.3), ('hi', 4.0), ('points_per_decade', 200)))
     if not (0 < lo < hi) or type(dec) is not int or dec < 1:
         raise ValueError('analysis.cm2f_lo/cm2f_hi/cm2f_points_per_decade: invalid sweep')
@@ -899,6 +997,18 @@ def _annotate(spec, plan, cm2f, structure):
 
 # ------------------------------------------------------------------------------------------ install
 
+def profile_variables(profiles, name):
+    """The design variables one analysis profile sets, {variable: value}, for the testbench and for a run at that profile.
+
+    The oversampling factor is a variable only when a profile of the request states one; the profiles that state none run at
+    1, the default of Spectre."""
+    row = profiles[name]
+    out = {HARMS: row['harmonics'], TSTAB: fmt(row['tstab_ns'] * 1e-9)}
+    if any('oversample' in p for p in profiles.values()):
+        out[OVERSAMPLE] = row.get('oversample', 1)
+    return out
+
+
 def install_suite(spec, *, structure=None, analysis=None, pvt=None):
     """Turn an L-e spec (``install_delivery``, optionally ``install_mco``) into the multi-test suite."""
     if spec.get('completeness') != 'L-e' or spec.get('mode') != 'create_new':
@@ -911,15 +1021,17 @@ def install_suite(spec, *, structure=None, analysis=None, pvt=None):
     hb = _hb(spec)
     noise = next(a['parameters'] for a in spec['analyses'] if a['kind'] == 'hbnoise')
     positive, negative = hb['p'], hb['n']
-    # the named profiles; a request may restate one (analysis.profiles = {name: {harmonics, tstab_ns}}).
+    # the named profiles; a request may restate one (analysis.profiles = {name: {harmonics, tstab_ns, oversample}}).
     # analysis.harmonics of the single-test levels is not used here: the profile decides
     profiles = copy.deepcopy(PROFILES)
     for key, row in (analysis.get('profiles') or {}).items():
-        if not IDENTIFIER.fullmatch(key) or not isinstance(row, dict) or set(row) - {'harmonics', 'tstab_ns'}:
-            raise ValueError('analysis.profiles: {name: {harmonics, tstab_ns}}')
+        if not IDENTIFIER.fullmatch(key) or not isinstance(row, dict) or set(row) - {'harmonics', 'tstab_ns', 'oversample'}:
+            raise ValueError('analysis.profiles: {name: {harmonics, tstab_ns, oversample}}')
         merged = dict(profiles.get(key, PROFILES['design']), **row)
         if type(merged['harmonics']) is not int or merged['harmonics'] < 1 or not float(merged['tstab_ns']) > 0:
             raise ValueError('analysis.profiles/%s: positive harmonics and tstab_ns required' % key)
+        if 'oversample' in merged and (type(merged['oversample']) is not int or merged['oversample'] < 1):
+            raise ValueError('analysis.profiles/%s: oversample must be a positive integer' % key)
         profiles[key] = merged
     if profile not in profiles:
         raise ValueError('analysis.profile must be one of ' + ' | '.join(profiles))
@@ -934,8 +1046,11 @@ def install_suite(spec, *, structure=None, analysis=None, pvt=None):
               oscic=str(analysis.get('oscic', 'lin')), oscmethod='onetier', tstab=TSTAB, tstabmethod='gear2only',
               autosteady='yes', saveinit='no')
     noise['maxsideband'] = HARMS
-    variables[HARMS] = profiles[profile]['harmonics']
-    variables[TSTAB] = fmt(profiles[profile]['tstab_ns'] * 1e-9)
+    settings = profile_variables(profiles, profile)
+    if OVERSAMPLE in settings:
+        # HBSample1 is the form field, oversample the one ADE netlists (as HBHarm1 and maxharms)
+        hb.update(HBSample1=OVERSAMPLE, oversample=[OVERSAMPLE])
+    variables.update(settings)
     variables.setdefault(F0_REF, fmt(numeric(variables[F_GUESS])))
 
     hb_ext, powers = hb_extracts(positive, negative, spec.get('supplies', []), spec.get('registers', []))
@@ -947,6 +1062,14 @@ def install_suite(spec, *, structure=None, analysis=None, pvt=None):
     # the core drain currents are saved by their Spectre names, per back end
     z_stimulus = {'maestro': ['save ' + ' '.join(names[0] for names in z_saves)] if z_saves else [],
                   'spectre': ['save ' + ' '.join(names[1] for names in z_saves)] if z_saves else []}
+    # control sources and registers: the command-line netlist saves what the extraction definitions name
+    source_rows, source_ext, source_saves = source_outputs(spec, structure)
+    optional += [row['name'] for row in source_rows]
+    spec['outputs'] += [{k: v for k, v in row.items() if k != 'kind'} for row in source_rows]
+    extract.update(source_ext)
+    if source_saves:
+        # ADE drops one backslash when it copies the stimulus file into the netlist directory: bus bits take two
+        z_stimulus['maestro'].append('save ' + ' '.join(source_saves).replace('\\<', '\\\\<').replace('\\>', '\\\\>'))
 
     tests = []
     noise_names = {o['name'] for o in spec['outputs'] if o['name'].startswith('VCO_HBNOISE_')}
@@ -1039,6 +1162,12 @@ def test_view(spec, name, *, corners=None):
     for key in ('points', 'sweep_register', 'fixture', 'note', 'design', 'bank'):
         if key in test:
             view['suite_test'][key] = copy.deepcopy(test[key])
+    # start-up kick on a node below the DUT: the Maestro netlist of a split export names it otherwise
+    structure = suite.get('structure') if isinstance(suite.get('structure'), dict) else {}
+    initial = view.get('initial_conditions') or {}
+    renamed = {(node_paths(k[4:], spec, structure)[2] if k.startswith('DUT.') else k): v for k, v in initial.items()}
+    if list(renamed) != list(initial):
+        view['suite_test']['initial_conditions_maestro'] = renamed
     if test.get('primary'):
         outputs = [dict(o, kind='scalar') for o in view['outputs']]
         view['required']['outputs'] = [r for r in view['required']['outputs'] if r['name'] not in suite.get('optional_outputs', [])]
@@ -1114,7 +1243,10 @@ def suite_errors(spec):
     hb = _hb(spec)
     if hb.get('maxharms') != [HARMS] or hb.get('tstab') != TSTAB or hb.get('fundfreqs') != [F_GUESS]:
         errors.append('/analyses/hb: the suite keeps harmonics, tstab and the frequency guess in design variables')
-    for name in (HARMS, TSTAB, F_GUESS):
+    oversampled = any('oversample' in row for row in suite.get('profiles', {}).values() if isinstance(row, dict))
+    if hb.get('oversample') != ([OVERSAMPLE] if oversampled else None):
+        errors.append('/analyses/hb/oversample: a design variable exactly when a profile states an oversampling factor')
+    for name in (HARMS, TSTAB, F_GUESS) + ((OVERSAMPLE,) if oversampled else ()):
         if name not in spec.get('variables', {}):
             errors.append('/variables: the suite needs ' + name)
     corner_names = [c.get('name') for c in suite.get('corners', [])]

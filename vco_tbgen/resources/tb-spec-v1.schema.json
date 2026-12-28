@@ -541,6 +541,18 @@
       "type": "object",
       "additionalProperties": true
     },
+    "cell_views": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "library",
+          "cell",
+          "view"
+        ],
+        "additionalProperties": true
+      }
+    },
     "mco": {
       "type": "object",
       "required": [

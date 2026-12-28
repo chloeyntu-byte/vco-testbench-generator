@@ -90,6 +90,9 @@ def validate(spec):
         if injection['positive']==injection['negative']:errors.append('/hbxf_injection: shorted injection')
         if 'drain_terminal' in injection and not re.fullmatch(r'[1-9][0-9]*', injection['drain_terminal']):
             errors.append('/hbxf_injection/drain_terminal: a positive Spectre terminal number is required')
+    if 'cell_views' in spec:
+        from .cell_views import errors as cell_view_errors
+        errors.extend(cell_view_errors(spec))
     if spec.get('analysis_bundle'):
         from .isf import bundle_errors
         errors.extend(bundle_errors(spec))

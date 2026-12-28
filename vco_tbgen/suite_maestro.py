@@ -21,7 +21,7 @@ def stimulus_path(spec, folder, test):
 
 def stimulus_text(view):
     lines = ['simulator lang=spectre']
-    initial = view.get('initial_conditions') or {}
+    initial = view['suite_test'].get('initial_conditions_maestro') or view.get('initial_conditions') or {}
     if initial:
         lines.append('ic ' + ' '.join(k + '=' + str(v) for k, v in initial.items()))
     lines += view['suite_test']['stimulus'].get('maestro', [])

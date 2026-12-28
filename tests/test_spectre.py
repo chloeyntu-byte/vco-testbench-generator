@@ -45,9 +45,17 @@ def psf(name, axis, rows):
             for key, value in values.items():
                 out.write('"%%s" %%s\n' %% (key, '(%%r %%r)' %% (value.real, value.imag) if isinstance(value, complex) else repr(value)))
         out.write('END\n')
+open('psf/started', 'w').write(str(os.getpid()))
+if 'SLEEP_S' in params:
+    import time
+    time.sleep(float(params['SLEEP_S']))
 f0 = 1.0e10 + 1.0e8 * float(params.get('MAIN_CODE', 0))
 vdd = float(params['VDD']) if re.fullmatch(r'[0-9.e+-]+', params['VDD']) else 1.0
 log = ['spectre (fake)']
+if 'WARN_ME' in params:
+    log += ['Warning from spectre during initial setup.', '    WARNING (CMI-2375): `DUT.MN1\': the bias is out of range.',
+            '    WARNING (CMI-2375): `DUT.MN2\': the bias is out of range.',
+            'Notice from spectre during HB analysis `hb\'.', '    Steady-state has not been detected (SPCRTRF-15310).']
 if re.search(r'^hb ', text, re.M):
     harmonics = {0: (vdd, vdd, -2.5e-3, 0.0), 1: (0.5 + 0j, -0.5 + 0j, 0j, 1e-4 + 0j), 2: (0.01j, 0.01j, 0j, 2e-4j), 3: (0.02 + 0j, -0.02 + 0j, 0j, 0j)}
     psf('hb.fd.pss_hb', 'freq', [(k * f0, {'OUTP': complex(p), 'OUTN': complex(n), 'VDD': complex(vdd if k == 0 else 0), 'VDDB': complex(1.0 if k == 0 else 0),
@@ -132,7 +140,9 @@ class NetlistTests(unittest.TestCase):
                           'errpreset=conservative tstabmethod=gear2only oscmethod=onetier saveinit=no annotate=status', lines)
             self.assertIn('hbnoise (OUTP OUTN) hbnoise sweeptype=relative relharmvec=[1] values=[10000.0 100000.0 1000000.0 10000000.0] '
                           'maxsideband=VCO_HB_HARMS noiseout=[pm] annotate=status', lines)
-            self.assertIn('save OUTP OUTN VDD VDD_SRC:p VDDB VDDB_SRC:p DUT.SN DUT.MN1:1 DUT.MN2:1', lines)
+            self.assertIn('save OUTP OUTN VDD VDD_SRC:p VDDB VDDB_SRC:p DUT.SN DUT.MN1:1 DUT.MN2:1 '
+                      'VDC_SRC:p VDC REG_main:4 REG_main:3 REG_main:2 REG_main:1 MAIN\\<0\\> MAIN\\<1\\> MAIN\\<2\\> MAIN\\<3\\> '
+                      'REG_aux:4 REG_aux:3 REG_aux:2 REG_aux:1 AUX\\<0\\> AUX\\<1\\> AUX\\<2\\> AUX\\<3\\>', lines)
             self.assertTrue(lines[-1].startswith('ahdl_include "') and lines[-1].endswith('vco_decimal_register_w4.va"'))
             self.assertIn('V(bits[i],vss) <+', (root / 'out' / 'veriloga' / 'vco_decimal_register_w4.va').read_text())
             self.assertEqual(made['netlists'][0]['points'][0]['files'], {'hb': 'psf/hb.fd.pss_hb', 'hbnoise': 'psf/hbnoise.pm.pnoise_hbnoise'})
@@ -199,6 +209,23 @@ class NetlistTests(unittest.TestCase):
                 spectre.netlist(spec, 'OSC_HB', output=root / 'a')
             spec['source']['netlist']['port_map'] = {'%s_B%d' % (r, b): '%s<%d>' % (r, b) for r in ('MAIN', 'AUX') for b in range(4)}
             spectre.netlist(spec, 'OSC_HB', output=root / 'b')
+
+    def test_relative_files_of_the_dut_netlist(self):
+        """A netlist beside its S-parameter file (a post-layout netlist): the copy in input.scs names the file in full."""
+        import tempfile
+        from vco_tbgen.spectre import absolute_files, dut_source
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary).resolve()
+            plain = 'subckt D A B\\\n C\nR0 (A B) resistor r=1k file=name\n// file="x.s2p"\nV (A 0) vsource file="/abs/w.txt"\nends D\n'
+            self.assertEqual(absolute_files(plain, folder), plain)
+            text = plain + ('subckt P A B\n    I0 (A 0 \\\n        B 0) nport \\\n        interp=bbspice file="r.s2p"\nI1 (A 0) nport '
+                            'file=sub/r.s1p thermalnoise=yes\nends P\ninclude "m.scs" section=tt\nahdl_include "v.va"\n')
+            (folder / 'dut.scs').write_text(text)
+            got, name, ports, path = dut_source({'source': {'netlist': {'file': str(folder / 'dut.scs'), 'subckt': 'P'}}})
+            self.assertEqual((name, ports, path), ('P', ['A', 'B'], folder / 'dut.scs'))
+            want = text.replace('"r.s2p"', '"%s/r.s2p"' % folder).replace('sub/r.s1p', '"%s/sub/r.s1p"' % folder)
+            want = want.replace('"m.scs"', '"%s/m.scs"' % folder).replace('"v.va"', '"%s/v.va"' % folder)
+            self.assertEqual(got, want)
 
     def test_single_test_spec_is_written_too(self):
         with TemporaryDirectory() as tmp:
@@ -306,6 +333,17 @@ class RunTests(unittest.TestCase):
             self.assertEqual([row['main'] for row in summary['codes']], [0, 8, 15])
             self.assertEqual((summary['summary']['monotonic'], summary['summary']['f_hi_hz']), (True, 1.15e10))
 
+    def test_profile_oversample(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = suite_spec(root, analysis={'frequency_hz': 9e9, 'offsets_hz': [1e4, 1e5, 1e6, 1e7],
+                                              'profiles': {'design': {'oversample': 2}}})
+            for profile, value in (('design', 2), ('delivery', 1)):     # a profile that states none runs at Spectre's default
+                self.run_test(root, spec, 'OSC_HB', profile=profile, output=root / profile)
+                text = (root / profile / 'nominal' / 'run00' / 'input.scs').read_text()
+                self.assertIn(' maxharms=[VCO_HB_HARMS] oversample=[VCO_HB_OVERSAMPLE] errpreset=', text)
+                self.assertRegex(text, r'parameters .*VCO_HB_OVERSAMPLE=%d' % value)
+
     def test_profile_override_and_set(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -353,6 +391,111 @@ class RunTests(unittest.TestCase):
             self.assertEqual(result['status'], 'failed')
             self.assertIn('zero-error Spectre terminal summary', result['issues'][0])
             self.assertEqual(result['points'][0]['completion']['state'], 'failed')
+
+    def test_cancel_stops_the_running_solver(self):
+        import threading
+        import time
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = suite_spec(root)
+            cancel, box = threading.Event(), {}
+            thread = threading.Thread(target=lambda: box.update(result=self.run_test(
+                root, spec, 'OSC_HB', overrides={'SLEEP_S': '60'}, output=root / 'run', cancel_event=cancel)))
+            t0 = time.time()
+            thread.start()
+            marker = root / 'run' / 'nominal' / 'run00' / 'psf' / 'started'
+            while not marker.exists() and time.time() - t0 < 20:
+                time.sleep(0.05)
+            self.assertTrue(marker.exists())
+            pid = int(marker.read_text())
+            cancel.set()
+            thread.join(20)
+            self.assertFalse(thread.is_alive())
+            self.assertLess(time.time() - t0, 30)
+            result = box['result']
+            self.assertEqual((result['status'], result.get('cancelled')), ('failed', True))
+            self.assertIn('Spectre cancelled', result['points'][0]['issues'])
+            self.assertEqual(result['points'][0]['completion']['state'], 'failed')
+            record = json.loads((root / 'run' / 'nominal' / 'run00' / 'command.json').read_text())
+            self.assertEqual((record['cancelled'], record['returncode']), (True, None))
+            with self.assertRaises(ProcessLookupError):        # the solver process is gone
+                os.kill(pid, 0)
+            # an event that is already set: no process starts
+            early = self.run_test(root, spec, 'OSC_HB', output=root / 'early', cancel_event=cancel)
+            self.assertEqual((early['status'], early.get('cancelled')), ('failed', True))
+            self.assertFalse((root / 'early' / 'nominal' / 'run00' / 'psf' / 'started').exists())
+            self.assertFalse((root / 'early' / 'nominal' / 'run00' / 'stdout.log').exists())
+            # an event that is never set changes nothing
+            done = self.run_test(root, spec, 'OSC_HB', output=root / 'done', cancel_event=threading.Event())
+            plain = self.run_test(root, spec, 'OSC_HB', output=root / 'plain')
+            self.assertEqual((done['status'], 'cancelled' in done), ('completed', False))
+            self.assertEqual(done['points'][0]['outputs'], plain['points'][0]['outputs'])
+
+    def test_before_run_admits_or_refuses_every_process(self):
+        class Refused(RuntimeError):
+            pass
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = suite_spec(root, delivery=dict(codes=[0, 8, 15]))
+            seen = []
+            result = self.run_test(root, spec, 'OSC_HB', corners=['CODE_00', 'CODE_08', 'CODE_15'], output=root / 'run',
+                                   before_run=seen.append)
+            self.assertEqual(result['status'], 'completed', result['issues'])
+            self.assertEqual(sorted(seen), [str(root / 'run' / name / 'run00') for name in ('CODE_00', 'CODE_08', 'CODE_15')])
+            self.assertTrue(all((Path(folder) / 'input.scs').is_file() for folder in seen))    # called after the input is written
+            # every process leaves its record: exit status, elapsed time and (1.5.6) the pid of the process the run started
+            for folder in seen:
+                record = json.loads((Path(folder) / 'command.json').read_text())
+                self.assertEqual(record['returncode'], 0)
+                self.assertIsInstance(record['pid'], int)
+                self.assertGreater(record['pid'], 0)
+                self.assertGreaterEqual(record['elapsed_seconds'], 0)
+            calls = []
+
+            def second_refused(folder):
+                calls.append(folder)
+                if len(calls) == 2:
+                    raise Refused('budget')
+            with self.assertRaises(Refused):
+                self.run_test(root, spec, 'OSC_HB', corners=['CODE_00', 'CODE_08', 'CODE_15'], output=root / 'deny',
+                              before_run=second_refused)
+            self.assertEqual(len(calls), 2)                                  # the third process was not even asked
+            started = sorted(p.parent.parent.parent.name for p in (root / 'deny').rglob('psf/started'))
+            self.assertEqual(started, ['CODE_00'])
+            self.assertFalse((root / 'deny' / 'run.json').exists())
+
+    def test_time_limit_of_the_request(self):
+        import threading
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = request(root, netlist=dict(generated_dir=str(generated(root)), file='circuit.scs'))
+            data['runtime'] = dict(environment_script='/nonexistent/env.sh', timeout_seconds=1)
+            spec = to_spec(data, completeness='suite')
+            self.assertEqual(spec['runtime']['timeout_seconds'], 1)
+            for name, extra in (('plain', {}), ('event', {'cancel_event': threading.Event()})):
+                result = self.run_test(root, spec, 'OSC_HB', overrides={'SLEEP_S': '30'}, output=root / name, **extra)
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn('Spectre timed out', result['points'][0]['issues'], name)
+                self.assertNotIn('cancelled', result)
+                self.assertLess(result['receipt']['elapsed_seconds'], 15)
+
+    def test_log_codes_and_noise_rows(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = suite_spec(root)
+            result = self.run_test(root, spec, 'OSC_HB', overrides={'WARN_ME': '1'}, output=root / 'run')
+            self.assertEqual(result['status'], 'completed', result['issues'])
+            self.assertEqual(result['points'][0]['log_codes'], {'CMI-2375': 2, 'SPCRTRF-15310': 1})
+            quiet = self.run_test(root, spec, 'OSC_HB', output=root / 'quiet')
+            self.assertEqual(quiet['points'][0]['log_codes'], {})
+            pm = root / 'pm'
+            pm.write_text('HEADER\nTYPE\n"mos" STRUCT(\n"fn" FLOAT DOUBLE\n"total" FLOAT DOUBLE\n)\nSWEEP\n"relative frequency" "sweep"\n'
+                          'TRACE\n"DUT.MN1" "mos"\n"DUT.MN2" "mos"\n"DUT.R1" "mos"\n"out" "V"\nVALUE\n"relative frequency" 1e6\n'
+                          '"DUT.MN1" (\n1e-18\n3e-18\n)\n"DUT.MN2" (\n2e-18\n6e-18\n)\n"DUT.R1" (\n0\n1e-18\n)\n"out" 1e-9\nEND\n')
+            table = psf.noise_contributions(pm, 1e6, top=2)
+            self.assertEqual([row['instance'] for row in table['instances']], ['DUT.MN2', 'DUT.MN1'])
+            self.assertEqual(table['rows'], [['DUT.MN2', 6e-18, 2e-18], ['DUT.MN1', 3e-18, 1e-18], ['DUT.R1', 1e-18, 0.0]])
+            self.assertAlmostEqual(table['total_v2_hz'], 1e-17)
 
     def test_command_line(self):
         with TemporaryDirectory() as tmp:

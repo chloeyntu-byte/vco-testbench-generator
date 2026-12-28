@@ -19,7 +19,9 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
+import threading
 import time
 
 from . import extract, psf
@@ -32,6 +34,7 @@ SMALL_SIGNAL = {'ac', 'dc'}
 PSF_FILES = {'hb': 'hb.fd.pss_hb', 'hbnoise': 'hbnoise.pm.pnoise_hbnoise', 'tran': 'tran.tran.tran', 'ac': 'ac.ac', 'dc': 'dc.dc'}
 DATA_KIND = {'hb': 'hb', 'hbnoise': 'pm', 'tran': 'tran', 'ac': 'ac', 'dc': 'dc'}
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+_MESSAGE_CODE = re.compile(r'\(([A-Z][A-Z0-9]*-\d+)\)')      # "WARNING (CMI-2375): ...", "Notice ... (SPCRTRF-15310)"
 _FUNCTIONS = {'min', 'max', 'abs', 'floor', 'ceil', 'sqrt', 'exp', 'log', 'log10', 'ln', 'pow', 'int', 'sin', 'cos', 'tan',
               'atan', 'hypot', 'round', 'sgn', 'M_PI'}
 
@@ -49,8 +52,32 @@ def node(name):
 
 # ------------------------------------------------------------------------------------------ DUT netlist
 
+# file names in a DUT netlist: a data file of an instance (an S-parameter file, on any line of the statement), an include
+_NETLIST_FILES = tuple(re.compile(head + r'("[^"\n]*"|[^\s"\\()]+)') for head in (
+    r'((?<![\w.\\])file[ \t]*=[ \t]*)', r'(?m)(^[ \t]*(?:ahdl_)?include[ \t]+)'))
+
+
+def absolute_files(text, folder):
+    """Netlist text for use outside its folder: the relative names of its data files (``file=`` of an instance, for
+    example of an nport) and includes (``include``, ``ahdl_include``) completed with ``folder``.  A bare word without
+    quotes, dot and slash may be a parameter and stays, comments stay, and a text without a relative name comes back as
+    it is."""
+    def full(match):
+        name = match[2].strip('"')
+        if not name or Path(name).is_absolute() or name[0] in '$~' or (match[2][0] != '"' and re.fullmatch(r'\w+', name)):
+            return match[0]
+        line = text[text.rfind('\n', 0, match.start()) + 1:match.start()]
+        if '//' in line or line.lstrip().startswith('*'):
+            return match[0]
+        return '%s"%s"' % (match[1], Path(folder).resolve() / name)
+    for pattern in _NETLIST_FILES:
+        text = pattern.sub(full, text)
+    return text
+
+
 def dut_source(spec):
-    """(netlist text, subcircuit name, its ports) of the DUT for the command-line back end."""
+    """(netlist text, subcircuit name, its ports, path) of the DUT for the command-line back end.  The text is copied into
+    ``input.scs`` of another folder, so the relative file names in it are completed (``absolute_files``)."""
     source = spec.get('source', {})
     described = source.get('netlist') or {}
     generated = described.get('generated_dir') or source.get('generated_dir')
@@ -79,7 +106,7 @@ def dut_source(spec):
     if match is None:
         raise ValueError('subcircuit %s not found in %s' % (name, path))
     ports = match[1].split()
-    return text, name, ports, path
+    return absolute_files(text, path.parent), name, ports, path
 
 
 def port_nets(spec, ports):
@@ -172,6 +199,8 @@ def analysis_statement(analysis):
             if p.get(key) not in (None, '', 'auto'):
                 words.append('%s=%s' % (key, p[key]))
         words += ['fundfreqs=' + _list(p['fundfreqs']), 'maxharms=' + _list(p['maxharms'])]
+        if p.get('oversample'):
+            words.append('oversample=' + _list(p['oversample']))
         for key in ('errpreset', 'tstabmethod', 'oscmethod', 'saveinit', 'pinnoderank'):
             if p.get(key) not in (None, ''):
                 words.append('%s=%s' % (key, p[key]))
@@ -439,7 +468,23 @@ def default_wrapper(spec):
     return list(prefix) if prefix and shutil.which(prefix[0]) else []
 
 
-def _run_one(folder, text, runtime, wrapper):
+def _stop_group(proc, grace=3.0):
+    """End a solver process and everything it started: SIGTERM to its process group (the wrapper, the shell and
+    Spectre share it), SIGKILL after ``grace`` seconds."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+    proc.wait()
+
+
+def _run_one(folder, text, runtime, wrapper, cancel_event=None, before_run=None, poll_seconds=0.2):
     folder = Path(folder)
     if (folder / 'input.scs').exists():
         raise FileExistsError('run directory already used: ' + str(folder))
@@ -449,13 +494,51 @@ def _run_one(folder, text, runtime, wrapper):
         raise RuntimeError('DISK_LOW: below %d bytes' % runtime['min_free_bytes'])
     command = _command(runtime, wrapper)
     record = dict(cwd=str(folder), command=command, start=time.time())
+    if cancel_event is not None and cancel_event.is_set():
+        # cancelled before the process starts: nothing runs, nothing is charged
+        record.update(returncode=None, cancelled=True, started=False, elapsed_seconds=0.0)
+        (folder / 'command.json').write_text(json.dumps(record, indent=2) + '\n')
+        return record
+    if before_run is not None:
+        before_run(str(folder))            # the caller's admission (a budget ledger); an exception means: do not run
     with (folder / 'stdout.log').open('w') as log:
-        try:
-            proc = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                  env=lock_environment(), timeout=runtime['timeout_seconds'], start_new_session=True)
-            record.update(returncode=proc.returncode)
-        except subprocess.TimeoutExpired:
-            record.update(returncode=None, timeout=True)
+        if cancel_event is None:
+            # what subprocess.run(timeout=) does, with the pid of the process on record
+            proc = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    env=lock_environment(), start_new_session=True)
+            record['pid'] = proc.pid
+            try:
+                record.update(returncode=proc.wait(timeout=runtime['timeout_seconds']))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                record.update(returncode=None, timeout=True)
+            except BaseException:
+                proc.kill()
+                raise
+        else:
+            proc = subprocess.Popen(command, cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    env=lock_environment(), start_new_session=True)
+            record['pid'] = proc.pid       # of the process this run started (the wrapper when there is one)
+            deadline = time.monotonic() + float(runtime['timeout_seconds'])
+            try:
+                while True:
+                    try:
+                        record.update(returncode=proc.wait(timeout=poll_seconds))
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if cancel_event.is_set():
+                        _stop_group(proc)
+                        record.update(returncode=None, cancelled=True)
+                        break
+                    if time.monotonic() > deadline:
+                        _stop_group(proc)
+                        record.update(returncode=None, timeout=True)
+                        break
+            except BaseException:
+                _stop_group(proc)          # the caller was interrupted: no solver is left behind
+                raise
     record['elapsed_seconds'] = time.time() - record['start']
     (folder / 'command.json').write_text(json.dumps(record, indent=2) + '\n')
     shutil.rmtree(folder / 'input.ahdlSimDB', ignore_errors=True)       # AHDL compile cache, regenerable
@@ -476,8 +559,14 @@ def _point(view, folder, row, record, index, keep_raw):
     log = folder / 'psf' / 'spectre.out'
     text = log.read_text(errors='replace') if log.is_file() else ''
     terminal = re.search(r'spectre completes with\s+(\d+) errors?[, .]', text, re.I)
+    codes = {}
+    for code in _MESSAGE_CODE.findall(text):
+        codes[code] = codes.get(code, 0) + 1
+    point['log_codes'] = dict(sorted(codes.items()))       # message codes of the Spectre log and how often each occurs
     if record.get('timeout'):
         issues.append('Spectre timed out')
+    if record.get('cancelled'):
+        issues.append('Spectre cancelled')
     if record.get('returncode') != 0 or terminal is None or terminal.group(1) != '0':
         issues.append('missing zero-error Spectre terminal summary or Spectre exit status is not zero')
     files = {}
@@ -547,8 +636,18 @@ def _point(view, folder, row, record, index, keep_raw):
     return point
 
 
-def run(spec, test=None, *, corners=None, overrides=None, profile=None, output=None, parallel=1, wrapper=None, keep_raw=False):
-    """Run one test at the given corners (default: the nominal point) and extract its outputs."""
+def run(spec, test=None, *, corners=None, overrides=None, profile=None, output=None, parallel=1, wrapper=None, keep_raw=False,
+        cancel_event=None, before_run=None):
+    """Run one test at the given corners (default: the nominal point) and extract its outputs.
+
+    cancel_event: a ``threading.Event``; once it is set, the solver processes of this run are stopped (their process
+        groups: wrapper, shell and Spectre), processes that have not started do not start, and the result is a failed
+        run with ``cancelled: true`` whose points carry the issue ``Spectre cancelled``.
+    before_run: ``before_run(folder)`` is called right before every solver process starts (after its input is
+        written).  An exception it raises keeps that process and every process not yet started from running and is
+        raised again by ``run`` once the processes already running have ended; no ``run.json`` is written then.
+    The time limit of a solver process is ``spec.runtime.timeout_seconds`` (a request states it as
+    ``runtime.timeout_seconds``), else the site file's, else 1800 s."""
     names = list(corners) if corners else ['nominal']
     if names == ['all']:
         names = None
@@ -559,9 +658,9 @@ def run(spec, test=None, *, corners=None, overrides=None, profile=None, output=N
         profiles = view.get('suite_test', {}).get('profiles') or {}
         if profile not in profiles:
             raise ValueError('unknown profile %s (known: %s)' % (profile, ', '.join(profiles) or 'none'))
-        from .suite import HARMS, TSTAB, fmt
-        overrides.setdefault(HARMS, profiles[profile]['harmonics'])
-        overrides.setdefault(TSTAB, fmt(profiles[profile]['tstab_ns'] * 1e-9))
+        from .suite import profile_variables
+        for key, value in profile_variables(profiles, profile).items():
+            overrides.setdefault(key, value)
     runtime = dict(default_runtime(), **(spec.get('runtime') or {}))
     out = Path(output or Path(spec['workspace']) / ('spectre_' + test + '_' + format(int(time.time() * 1000), 'x'))).resolve()
     if out.exists() and any(out.iterdir()):
@@ -580,8 +679,34 @@ def run(spec, test=None, *, corners=None, overrides=None, profile=None, output=N
     for folder, _row in jobs:
         folder.parent.mkdir(parents=True, exist_ok=True)
     workers = max(1, min(int(parallel or 1), int(runtime.get('parallel', 64)), len(jobs) or 1))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        records = list(pool.map(lambda job: _run_one(job[0], job[1]['text'], runtime, wrapper), jobs))
+    if cancel_event is None and before_run is None:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            records = list(pool.map(lambda job: _run_one(job[0], job[1]['text'], runtime, wrapper), jobs))
+    else:
+        refused = []                       # the first exception of before_run; later processes do not start
+        gate = threading.Lock()
+
+        def one(job):
+            def admit(folder):
+                with gate:
+                    if refused:
+                        raise refused[0]
+                    if before_run is not None:
+                        try:
+                            before_run(folder)
+                        except BaseException as error:
+                            refused.append(error)
+                            raise
+            try:
+                return _run_one(job[0], job[1]['text'], runtime, wrapper, cancel_event=cancel_event, before_run=admit)
+            except BaseException as error:
+                if refused and error is refused[0]:
+                    return None
+                raise
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            records = list(pool.map(one, jobs))
+        if refused:
+            raise refused[0]
     points, issues, warnings = [], [], []
     for (folder, row), record in zip(jobs, records):
         for item in row['points']:
@@ -602,6 +727,8 @@ def run(spec, test=None, *, corners=None, overrides=None, profile=None, output=N
                   warnings=warnings, coverage=coverage, manifest_path=str(out / 'run.json'), spec_hash=digest(spec),
                   receipt=dict(cwd=str(out), wrapper=wrapper, parallel=workers,
                                elapsed_seconds=sum(r.get('elapsed_seconds', 0) for r in records), runs=len(records)))
+    if any(r.get('cancelled') for r in records):
+        result['cancelled'] = True
     (out / 'run.json').write_text(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + '\n')
     return result
 

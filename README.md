@@ -55,7 +55,7 @@ the operating point and generate all three views in one work-library cell. See t
 | `classify DESCRIPTOR.json` | Offline port role and bus suggestions |
 | `dut-only REQUEST.json` | L-a native DUT readback |
 | `ui [--request REQUEST.json]` | Edit a work-library request and generate L-c |
-| `from-design-lab REQUEST.json --level L-c` | Create a spec from a work-library request, export or project. L-b creates the fixture alone. L-e adds delivery metrics and corners (`--delivery OPTIONS.json`), `suite` the named tests. `--mco FILE` adds the MCO profile to L-c or L-e. |
+| `from-design-lab REQUEST.json --level L-c` | Create a spec from a work-library request, export or project. L-b creates the fixture alone. L-e adds delivery metrics and corners (`--delivery OPTIONS.json`), `suite` the named tests. `--mco FILE` adds the MCO profile to L-c or L-e. `--cell-view FILE` (repeatable) simulates a DUT cell with another view, such as a fitted inductor model. |
 | `delivery-summary RUN.json --spec SPEC.json` | Summarize L-e code, supply and temperature points |
 | `plan SPEC.json` | Offline validation, operations and spec hash |
 | `materialize SPEC.json --plan PLAN.json` | Native schematic/config or Maestro setup |

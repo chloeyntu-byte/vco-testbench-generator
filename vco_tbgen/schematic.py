@@ -105,6 +105,9 @@ def create_tb(spec,folder):
     b+='hdbClose(h)\n'
     b+='h=hdbOpen('+sq(lib)+' '+sq(cell)+' "config" "a")\n'
     b+=guard('hdbSetObjBindRule(h list(list('+sq(lib)+' '+sq(cell)+' "schematic" "DUT")) list(\'hdbcBindingRule list('+sq(dut['lib'])+' '+sq(dut['cell'])+' '+sq(dut['view'])+')))','DUT view binding failed')
+    for row in spec.get('cell_views') or []:
+        b+=guard('ddGetObj('+' '.join(sq(row[k]) for k in ('library','cell','view'))+')','missing view '+row['cell']+'/'+row['view'])
+        b+=guard('hdbSetObjBindRule(h list(list('+sq(row['library'])+' '+sq(row['cell'])+' nil nil)) list(\'hdbcBindingRule list(nil nil '+sq(row['view'])+')))','cell view binding failed')
     b+=guard('hdbSave(h)','bound config save failed')+'hdbClose(h)\n'
     return b,expected
 

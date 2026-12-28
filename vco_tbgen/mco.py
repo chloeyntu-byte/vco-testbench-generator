@@ -128,7 +128,7 @@ def load_options(value):
         raise ValueError('mco variables must be a ' + VARIABLES_SCHEMA + ' document')
     unknown = set(value) - {'variables', 'spec', 'center_code', 'fmin_code', 'fmax_code', 'lut',
                             'frequency_hints_hz', 'algorithm', 'dut_instance', 'switch_multiplier',
-                            'switch_window', 'switch_mode', 'mco_compat'}
+                            'switch_window', 'switch_mode', 'mco_compat', 'bias_delta'}
     if unknown:
         raise ValueError('unknown mco options: ' + ', '.join(sorted(unknown)))
     return value
@@ -379,6 +379,8 @@ def install_mco(spec, options=None):
                        switch_mode=_switch_mode(options),
                        mco_compat=compat_policy(options.get('mco_compat')),
                        variables=copy.deepcopy(doc), variables_sha256=_digest(doc) if doc else None)
+    if options.get('bias_delta') is not None:
+        spec['mco']['bias_delta'] = bias_delta(options['bias_delta'])
     return spec
 
 
@@ -669,6 +671,10 @@ def resolve_variables(spec):
     codes = {r['code_variable'] for r in spec.get('registers', [])}
     seen = set()
     variables_in, rewrites = rewrite_bank_switches(doc.get('variables') or [], plan)
+    from .cell_views import mco_variables, split_replaced
+    variables_in, replaced = split_replaced(spec, variables_in)
+    skipped.extend(replaced)
+    variables_in = variables_in + mco_variables(spec)
     for note in rewrites:
         if note.get('status') == 'linked' and 'not applied' in note['reason']:
             skipped.append(dict(what='switch group ' + note['group'], severity='warning', reason=note['reason']))
@@ -767,16 +773,17 @@ def resolve_variables(spec):
             rows.append(row)
         except (KeyError, ValueError, TypeError) as error:
             skipped.append(dict(what=str(ident), reason=str(error)))
+    window = plan.get('bias_delta') or BIAS_DELTA
     for name, delta in bias_offsets(spec).items():
         pid = design_variable_id(lib, cell, DESIGN_VIEW, test, delta)
         evidence = dict(design_library=lib, design_cell=cell, design_view=DESIGN_VIEW,
                         hierarchy_path='$design_variables/' + test, name=delta, source_kind='global', variable_test=test)
-        source = dict(id=delta, kind='design_variable', name=delta, value='0', min=BIAS_DELTA['minimum'],
-                      max=BIAS_DELTA['maximum'], step=BIAS_DELTA['step'], unit='V', role='bias.offset',
+        source = dict(id=delta, kind='design_variable', name=delta, value='0', min=window['minimum'],
+                      max=window['maximum'], step=window['step'], unit='V', role='bias.offset',
                       effects=['power', 'pn', 'loop_gain'], offsets=name, expression=spec['variables'][name],
                       reason='per-code bias table: tuned as a global offset of %s' % name)
-        config = dict(selected=True, minimum=BIAS_DELTA['minimum'], maximum=BIAS_DELTA['maximum'], unit='',
-                      scale='linear', value_type='float', step=BIAS_DELTA['step'])
+        config = dict(selected=True, minimum=window['minimum'], maximum=window['maximum'], unit='',
+                      scale='linear', value_type='float', step=window['step'])
         rows.append(dict(source=source, tb_path=evidence['hierarchy_path'], parameter_id=pid, evidence=evidence,
                          config=config))
     groups = {}
@@ -1045,7 +1052,8 @@ def profile(spec, setup_dir, rows, skipped, metric_rows, fingerprint):
                          for role in ROLES},
                 bias_offsets={name: dict(offset_variable=delta, default='0', original=spec['variables'][name],
                                          tb_value=biased_expression(spec['variables'][name], delta),
-                                         range=dict(BIAS_DELTA), unit='V', note=BIAS_NOTE % delta)
+                                         range=dict(spec['mco'].get('bias_delta') or BIAS_DELTA), unit='V',
+                                         note=bias_note(spec, delta))
                               for name, delta in bias_offsets(spec).items()},
                 nominal_enabled=plan['keep_nominal'], nominal_codes=plan.get('nominal_codes'), lut_source=plan['lut_source'],
                 frequency_hint_source=plan['frequency_hint_source'],
@@ -1125,8 +1133,26 @@ def semantic_fingerprint(setup_dir):
 
 BIAS_DELTA = dict(minimum='-0.2', maximum='0.2', step='0.005')
 BIAS_NOTE = ('VDC = (<per-code bias expression>) + %s. The offset is a Maestro global variable, 0 by default (the '
-             'original bias); MCO tunes it in -0.2..+0.2 V, 5 mV steps. Keep VDC inside [0.2 V, VDD] at every code: '
+             'original bias); MCO tunes it in %s. Keep VDC inside [0.2 V, VDD] at every code: '
              'check the three corners after adopting an offset.')
+
+
+def bias_delta(value):
+    """The MCO range of a per-code bias offset in volt: {minimum, maximum[, step]}, 0 (the original bias) inside."""
+    if not isinstance(value, dict) or set(value) - {'minimum', 'maximum', 'step'} or not {'minimum', 'maximum'} <= set(value):
+        raise ValueError('mco bias_delta needs minimum and maximum, and optionally step')
+    out = {k: _text(value.get(k, BIAS_DELTA['step'])) for k in ('minimum', 'maximum', 'step')}
+    lo, hi, step = (numeric(out[k]) for k in ('minimum', 'maximum', 'step'))
+    if not lo <= 0 <= hi or not lo < hi or not 0 < step <= hi - lo:
+        raise ValueError('mco bias_delta needs minimum <= 0 <= maximum and a positive step inside the range')
+    return out
+
+
+def bias_note(spec, delta):
+    window = spec['mco'].get('bias_delta')
+    text = ('%s..%s V, %s V steps' % (window['minimum'], window['maximum'], window['step']) if window
+            else '-0.2..+0.2 V, 5 mV steps')
+    return BIAS_NOTE % (delta, text)
 
 
 def bias_offsets(spec):

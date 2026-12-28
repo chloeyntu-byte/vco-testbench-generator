@@ -116,6 +116,30 @@ class CatalogueTests(unittest.TestCase):
             self.assertLessEqual({'VCO_CM2F_Z_OHM', 'VCO_CM2F_Z2F_MAG_OHM', 'VCO_CM2F_Z2F_PHASE_DEG', 'VCO_CM2F_FRES_Hz'}, by_test['CM2F_AC'])
             self.assertEqual(by_test['BIAS_DC'], {'VCO_BIAS_IV_A', 'VCO_BIAS_IREF_A'})
 
+    def test_control_and_register_sources(self):
+        with TemporaryDirectory() as tmp:
+            spec = self.spec(tmp)
+            outputs = {o['name']: o for row in suite.catalog(spec)['tests'] if row['test'] == 'OSC_PN' for o in row['outputs']}
+            names = [c['name'] for c in spec['controls']] + [r['name'] for r in spec['registers']]
+            self.assertTrue(spec['controls'] and spec['registers'])
+            for name in names:
+                for suffix, unit in (('_IDC_A', 'A'), ('_PDC_W', 'W')):
+                    output = outputs['VCO_HB_' + name + suffix]
+                    self.assertEqual(output['unit'], unit)
+                    self.assertIn(output['name'], spec['suite']['optional_outputs'])
+                    self.assertNotIn(output['name'], [r['name'] for r in spec['required']['outputs']])
+            # the supplies' total (and with it the FoM) does not contain them
+            total = outputs['VCO_HB_PDC_TOTAL_W']['extract']
+            self.assertFalse(any(r['name'] + ':' in total for r in spec['registers']))
+            register = spec['registers'][0]
+            power = outputs['VCO_HB_' + register['name'] + '_PDC_W']
+            width = register['width']
+            for bit, net in enumerate(register['members_lsb_first']):
+                # terminal index of the netlisted instance: the most significant bit first
+                self.assertIn('hbv("/%s",0))*real(hbi("%s:%d",0))' % (net, register['name'], width - bit), power['extract'])
+            stimulus = ' '.join(next(t for t in spec['suite']['tests'] if t['name'] == 'OSC_HB')['stimulus']['maestro'])
+            self.assertIn('%s:1' % register['name'], stimulus)
+
     def test_profiles_are_design_variables(self):
         with TemporaryDirectory() as tmp:
             spec = self.spec(tmp)
@@ -130,9 +154,36 @@ class CatalogueTests(unittest.TestCase):
             data['analysis'].update(profile='delivery', profiles={'delivery': {'harmonics': 25}})
             spec = to_spec(data, completeness='suite')
             self.assertEqual((spec['suite']['profile'], spec['variables']['VCO_HB_HARMS']), ('delivery', 25))
+            self.assertNotIn('oversample', spec['analyses'][0]['parameters'])
+            self.assertNotIn('VCO_HB_OVERSAMPLE', spec['variables'])
             data['analysis']['profile'] = 'unknown'
             with self.assertRaises(ValueError):
                 to_spec(data, completeness='suite')
+
+    def test_oversample_of_a_profile(self):
+        with TemporaryDirectory() as tmp:
+            data = request(Path(tmp))
+            data['analysis'].update(profiles={'design': {'oversample': 2}})
+            spec = to_spec(data, completeness='suite')
+            self.assertEqual(validate(spec), [])
+            hb = spec['analyses'][0]['parameters']
+            self.assertEqual((hb['oversample'], hb['HBSample1']), (['VCO_HB_OVERSAMPLE'], 'VCO_HB_OVERSAMPLE'))
+            self.assertEqual((spec['variables']['VCO_HB_OVERSAMPLE'], spec['variables']['VCO_HB_HARMS']), (2, 7))
+            profiles = spec['suite']['profiles']
+            self.assertEqual(profiles['delivery'], {'harmonics': 21, 'tstab_ns': 60})
+            self.assertEqual(suite.profile_variables(profiles, 'delivery'),
+                             {'VCO_HB_HARMS': 21, 'VCO_HB_TSTAB': '6e-08', 'VCO_HB_OVERSAMPLE': 1})
+            for name in ('OSC_HB', 'OSC_PN'):       # what the Maestro set-up writes
+                view = suite.test_view(spec, name)
+                self.assertEqual(view['analyses'][0]['parameters']['oversample'], ['VCO_HB_OVERSAMPLE'])
+            # the seal: the field and the profiles belong together
+            changed = copy.deepcopy(spec)
+            del changed['analyses'][0]['parameters']['oversample']
+            self.assertTrue(any('oversample' in e for e in suite.suite_errors(changed)))
+            for bad in (0, 1.5, True, '2'):
+                data['analysis']['profiles'] = {'design': {'oversample': bad}}
+                with self.assertRaisesRegex(ValueError, 'oversample must be a positive integer'):
+                    to_spec(data, completeness='suite')
 
     def test_corner_groups_and_views(self):
         with TemporaryDirectory() as tmp:
@@ -227,6 +278,35 @@ class CatalogueTests(unittest.TestCase):
             self.assertIn('CM2F_I2 (0 DUT.LP) isource dc=0 mag=-0.5*(1-min(1,abs(CM2F_EXC-0)))-0.5*(1-min(1,abs(CM2F_EXC-1)))', test['stimulus'])
             self.assertEqual([c['name'][:4] for c in suite.test_view(spec, 'CM2F_AC')['corners']], ['CM2F'] * 16)
             self.assertNotIn('AUX_CODE', suite.test_view(spec, 'CM2F_AC')['corners'][0]['variables'])
+            plain = spec
+        with TemporaryDirectory() as tmp:       # ... unless the request asks for it (analysis.cm2f_dm, 1.5.6)
+            data = request(Path(tmp), 'self_biased')
+            data['analysis'].update(cm2f_dm=True, cm2f_lo=0.5, cm2f_hi=2.0)
+            spec = to_spec(data, completeness='suite')
+            self.assertEqual(validate(spec), [])
+            test = next(t for t in spec['suite']['tests'] if t['name'] == 'CM2F_AC')
+            self.assertEqual([(p['index'], p['excitation'], p['mode']) for p in test['points']],
+                             [(0, 'passive', 'core_cm_diff'), (1, 'dm', 'dm'), (2, 'active', 'core_cm_diff')])
+            self.assertEqual(test['variables']['CM2F_EXC'], '0 1 2')
+            self.assertEqual(test['sweep_register'], None)
+            self.assertEqual(test['points'][1]['nodes'], {'OUTP': 0.5, 'OUTN': -0.5})
+            self.assertTrue(any('abs(CM2F_EXC-1)' in line and line.startswith('CM2F_I') for line in test['stimulus']))
+            ac = test['analyses'][0]['parameters']
+            self.assertEqual((ac['start'], ac['stop'], ac['dec']), ('0.5*VCO_F0_REF', '2*VCO_F0_REF', '200'))
+            # the passive points still zero the core supply only where the excitation is not the active one
+            self.assertEqual(test['variables']['VDD'], '(1.0)*((1-min(1,abs(CM2F_EXC-2))))')
+            # false is the same as leaving the field out
+            data['analysis'].update(cm2f_dm=False, cm2f_lo=0.3, cm2f_hi=4.0)
+            off = next(t for t in to_spec(data, completeness='suite')['suite']['tests'] if t['name'] == 'CM2F_AC')
+            self.assertEqual(off, next(t for t in plain['suite']['tests'] if t['name'] == 'CM2F_AC'))
+            data['analysis']['cm2f_dm'] = 'yes'
+            with self.assertRaisesRegex(ValueError, 'analysis.cm2f_dm'):
+                to_spec(data, completeness='suite')
+        with TemporaryDirectory() as tmp:       # with a swept register the field changes nothing
+            data = request(Path(tmp))
+            first = next(t for t in to_spec(data, completeness='suite')['suite']['tests'] if t['name'] == 'CM2F_AC')
+            data['analysis']['cm2f_dm'] = True
+            self.assertEqual(next(t for t in to_spec(data, completeness='suite')['suite']['tests'] if t['name'] == 'CM2F_AC'), first)
 
     def test_bias_replica_stimulus(self):
         with TemporaryDirectory() as tmp:
@@ -255,6 +335,59 @@ class CatalogueTests(unittest.TestCase):
             spec = to_spec(data, completeness='suite')
             self.assertNotIn('BIAS_DC', suite.test_names(spec))
             self.assertIn('replica', next(r['reason'] for r in spec['suite']['excluded'] if r['test'] == 'BIAS_DC'))
+
+    def test_cm2f_without_a_scheme_name(self):
+        """Scheme stated (other than none), scheme none, no name with modes, no name without modes."""
+        modes = STRUCTURES['current_source']['cm_modes']
+        core = STRUCTURES['current_source']['core']
+        cases = [(dict(two_f=dict(scheme='ratio'), cm_modes=modes, core=core), True, '2f scheme ratio'),
+                 (dict(two_f=dict(scheme='none'), cm_modes=modes, core=core), False, None),
+                 (dict(cm_modes=modes, core=core), True, 'the structure declares common-mode modes'),
+                 (dict(cm_modes=[], core=core), False, None)]
+        for structure, present, why in cases:
+            with TemporaryDirectory() as tmp:
+                data = request(Path(tmp))
+                data['structure'] = copy.deepcopy(dict(structure))
+                if 'two_f' not in structure:
+                    data['structure']['two_f'] = {'sweep_register': None}
+                spec = to_spec(data, completeness='suite')
+                self.assertEqual('CM2F_AC' in suite.test_names(spec), present, structure)
+                z2 = [o for o in spec['outputs'] if o['name'].startswith('VCO_HB_Z2_')]
+                self.assertEqual(len(z2), 2 if present else 0, structure)
+                self.assertEqual(any(c['group'] == 'CM2F' for c in spec['suite']['corners']), present)
+                if present:
+                    self.assertEqual(next(t for t in spec['suite']['tests'] if t['name'] == 'CM2F_AC')['why'], why)
+                else:
+                    self.assertEqual(spec['suite']['structure']['two_f']['scheme'], 'none')
+
+    def test_swept_register_without_a_scheme_name(self):
+        def bank(second):
+            return dict(register='aux', spectre=dict(subckt='CT_aux', terminals=['n', 'p', 'bit3', 'bit2', 'bit1', 'bit0', 'vdd', 'vss']),
+                        maestro=dict(cell='VCO_CT_AUX', terminals={'P': 'p', second: 'n', 'AUX<3:0>': 'bits', 'VDD': 'vdd', 'VSS': 'vss'}),
+                        vcm='VDD*0.5', logic_supply='VDDB')
+
+        def build(banks, two_f=None):
+            with TemporaryDirectory() as tmp:
+                data = request(Path(tmp))
+                del data['structure']['two_f']
+                if banks:
+                    data['structure']['banks'] = banks
+                if two_f is not None:
+                    data['structure']['two_f'] = two_f
+                spec = to_spec(data, completeness='suite')
+                validate(spec)
+                return next(t for t in spec['suite']['tests'] if t['name'] == 'CM2F_AC'), spec
+
+        for second, swept in (('RTN', 'aux'), ('B0_RTN', 'aux'), ('N', None)):
+            test, spec = build([bank(second)])
+            self.assertEqual(test['sweep_register'], swept, second)
+            codes = next(c for c in spec['suite']['corners'] if c['group'] == 'CM2F')['variables'].get('AUX_CODE')
+            self.assertEqual(len(str(codes).split()) == 16, swept == 'aux', second)
+        self.assertEqual(build(None, {'sweep_register': 'aux'})[0]['sweep_register'], 'aux')
+        self.assertEqual(build([bank('RTN')], {'sweep_register': None})[0]['sweep_register'], None)
+        for banks in (None, [bank('X')]):
+            with self.assertRaisesRegex(ValueError, 'two_f.sweep_register: required'):
+                build(banks)
 
     def test_structure_is_validated(self):
         cases = [(lambda s: s['bias'].update(scheme='magic'), 'bias.scheme'),
@@ -335,7 +468,10 @@ class MaestroSetupTests(unittest.TestCase):
             self.assertIn('"stimulusFile" list("%s")' % (root / 'suite-OSC_PN.scs'), body)
             self.assertEqual(stimulus_text(suite.test_view(spec, 'OSC_START')), 'simulator lang=spectre\nic OUTP=VDD+0.0005 OUTN=VDD-0.0005\n')
             self.assertEqual(stimulus_text(suite.test_view(spec, 'OSC_PN')),
-                             'simulator lang=spectre\nic OUTP=VDD+0.0005 OUTN=VDD-0.0005\nsave DUT.GM.MN1:1 DUT.GM.MN2:1\n')
+                             'simulator lang=spectre\nic OUTP=VDD+0.0005 OUTN=VDD-0.0005\nsave DUT.GM.MN1:1 DUT.GM.MN2:1\n'
+                             + 'save VDC VDC_SRC:p REG_main:4 REG_main:3 REG_main:2 REG_main:1 '
+                             'MAIN\\\\<0\\\\> MAIN\\\\<1\\\\> MAIN\\\\<2\\\\> MAIN\\\\<3\\\\> REG_aux:4 REG_aux:3 REG_aux:2 REG_aux:1 '
+                             'AUX\\\\<0\\\\> AUX\\\\<1\\\\> AUX\\\\<2\\\\> AUX\\\\<3\\\\>\n')
             self.assertIn('getData("DUT.GM.MN1:1" ?result "hb_fd")', json.dumps(spec['outputs']).replace('\\"', '"'))
             self.assertIn('hbi("DUT.MN1:1",2)', spec['suite']['extract']['VCO_HB_Z2_MAG_OHM'])
 

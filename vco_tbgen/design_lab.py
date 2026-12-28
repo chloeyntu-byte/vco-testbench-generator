@@ -10,7 +10,7 @@ from .catalog import classify_ports
 from .oscillator import lc_hb_defaults
 
 
-def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,design_lab_root=None, completeness=None, delivery=None, mco=None):
+def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,design_lab_root=None, completeness=None, delivery=None, mco=None, cell_views=None):
     """Consume generated manifest/graph/binding/registers plus an exported DUT LCV.
 
     A project input is generated into this owned workspace using an explicitly
@@ -19,6 +19,7 @@ def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,d
     supply values, temperatures, offsets, per-code frequency hints).
     ``mco`` (L-c/L-e) adds the MCO profile: a ``ds.mco_variables.v1`` document,
     an options mapping or a JSON path (``True`` derives it from the registers).
+    ``cell_views`` binds other views of DUT cells (``vco.cell_view.v1``, see vco_tbgen.cell_views).
     """
     if completeness not in (None, 'L-b', 'L-c', 'L-e'):
         raise ValueError('Design Lab fixture spec accepts L-b, L-c or L-e. Use the DUT export for L-a and ISF Explorer for L-d.')
@@ -34,7 +35,9 @@ def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,d
         if not root:raise ValueError('project input requires design_lab_root or VCO_DESIGN_LAB_ROOT')
         generated=Path(workspace).resolve()/('design-lab-source_'+uuid.uuid4().hex[:12])
         generated.parent.mkdir(parents=True,exist_ok=True)
-        code='import json,sys;sys.path.insert(0,sys.argv[1]);from vco_studio.generator import generate;generate(json.load(sys.stdin),sys.argv[2])'
+        # vco_studio.kernel.generator since Design Studio 1.3.8; vco_studio.generator before
+        code=('import json,sys\nsys.path.insert(0,sys.argv[1])\ntry:\n    from vco_studio.kernel.generator import generate\n'
+              'except ImportError:\n    from vco_studio.generator import generate\ngenerate(json.load(sys.stdin),sys.argv[2])\n')
         subprocess.run([sys.executable,'-B','-c',code,str(Path(root).resolve()),str(generated)],input=json.dumps(project),text=True,check=True,cwd=generated.parent,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'))
     files={name:json.loads((generated/name).read_text()) for name in ['manifest.json','graph.json','binding.json','registers.json']}
     graph=files['graph.json'];params=graph.get('parameters',{});variables={'VDD':params.get('vdd'),'VDC':params.get('vdc')}
@@ -73,6 +76,8 @@ def from_design_lab(generated_dir,*,dut,workspace,cds_lib,library_path,maestro,d
     'initial_conditions':{'OUTP':variables['VDD']+.0005,'OUTN':variables['VDD']-.0005},'maestro':maestro,
     'source':{'kind':'design_lab','generated_dir':str(generated),'manifest':files['manifest.json'],'hashes':hashes,'qualification':'generated_not_simulation_qualified'}}
 
+    from .cell_views import install as install_cell_views
+    spec = install_cell_views(spec, cell_views)
     if completeness == 'L-b':
         spec['completeness'] = completeness
         if frequency is not None:

@@ -54,7 +54,7 @@ if proposal["status"] == "ready":
         report = results(handle)
 ```
 
-L-b materialization stops with `fixture_ready`. The other levels produce a prepared setup. `run(receipt, test=..., corners=..., variables=...)` selects one test of a suite; `vco_tbgen.spectre.run(spec, test, corners=..., output=...)` and `vco_tbgen.spectre.netlist(...)` are the command-line Spectre back end. `from_design_lab(..., mco=...)` or `install_mco(spec, options)` adds the MCO profile. The CLI commands `plan`, `materialize`, `run` and `results` read JSON files, print JSON and accept `--output PATH` to save it. `materialize --plan PATH` takes a previously saved plan. The CLI returns a nonzero exit code for `failed` and `needs_input` responses.
+L-b materialization stops with `fixture_ready`. The other levels produce a prepared setup. `run(receipt, test=..., corners=..., variables=...)` selects one test of a suite; `vco_tbgen.spectre.run(spec, test, corners=..., output=..., cancel_event=..., before_run=...)` and `vco_tbgen.spectre.netlist(...)` are the command-line Spectre back end (`cancel_event`: a `threading.Event` that stops the run; `before_run(folder)`: called before every solver process, an exception refuses it; docs/SPEC.md). `from_design_lab(..., mco=...)` or `install_mco(spec, options)` adds the MCO profile. The CLI commands `plan`, `materialize`, `run` and `results` read JSON files, print JSON and accept `--output PATH` to save it. `materialize --plan PATH` takes a previously saved plan. The CLI returns a nonzero exit code for `failed` and `needs_input` responses.
 
 ## Native runtime
 
@@ -64,7 +64,7 @@ The variables below take precedence over the [site file](SITE.md), which can hol
 | --- | --- |
 | `runtime.virtuoso` | `TBGEN_VIRTUOSO`, then the site file, then `virtuoso` from `PATH` |
 | `runtime.environment_script` | `TBGEN_ENVIRONMENT_SCRIPT`, then the site file, then the inherited shell environment. Use an absolute script path to source project-specific setup. |
-| `runtime.timeout_seconds` | Native child timeout, default 1800 seconds |
+| `runtime.timeout_seconds` | Native child timeout, default 1800 seconds. Also the time limit of one solver process of the command-line Spectre back end (the wait of a lock wrapper included). |
 | `runtime.min_free_bytes` | Native disk threshold, at least 2 GiB |
 | `TBGEN_RUN_ROOT` | Artifacts for library and cell reads when no workspace is supplied. Defaults to a per-user cache. |
 | `TBGEN_SPECTRE`, `TBGEN_SPECTRE_WRAPPER` | Spectre executable and argv prefix (shell-quoted) of the command-line back end |

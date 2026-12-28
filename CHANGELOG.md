@@ -1,5 +1,110 @@
 # Changelog
 
+## 1.5.10
+
+- `from_design_lab` with a project instead of a generated design finds the generator of Design Studio at its present place
+  (`vco_studio.kernel.generator`) and falls back to the place it had before; both work. No other change.
+
+## 1.5.9
+
+- Command-line back end: relative file names in the DUT netlist (`source.netlist.file`) work. The text of the netlist is
+  copied into `input.scs` of the run directory, where a relative `file=` (an S-parameter file beside the netlist) or
+  `include` / `ahdl_include` no longer pointed to the file; the copy now has them completed with the folder of the
+  netlist. A netlist without a relative name gives the same text as with 1.5.8.
+
+## 1.5.8
+
+- Suite level: a profile may state `oversample`, the oversampling factor of the HB analysis (positive integer,
+  `analysis.profiles = {design: {oversample: 2}}`). It becomes the design variable `VCO_HB_OVERSAMPLE`: the command-line
+  netlist has `oversample=[VCO_HB_OVERSAMPLE]` on its hb line and Maestro the analysis options `oversample` and
+  `HBSample1` (the pair ADE keeps as it keeps `maxharms` and `HBHarm1`; names read from saved IC618 states and their
+  netlists). `run --profile NAME` sets it with the harmonics and the tstab; a profile that states none runs at 1, the
+  default of Spectre. With 7 harmonics and no oversampling the HB time samples alias, and equivalent netlists can
+  converge to different solutions. Additions only: a request without the field gives the same spec, netlist and
+  outputs as 1.5.7. The Maestro side has not been run in Virtuoso.
+
+## 1.5.7
+
+- Maestro back end, split (Active_TOP / Passive_TOP) export: a start-up kick on a node below the DUT
+  (`initial_conditions` with `DUT.<node>`) is written to the stimulus file with the name of that node in the Maestro
+  netlist (`structure.internal_nodes`), as the injection sources and saves already are. Before, the `ic` line named
+  the node of the reference netlist, which the split netlist does not have; Spectre drops such an entry without an
+  error or a warning, so the kick on that node was silently missing (`OSC_START`, and `oscic=default`). A flat
+  export, a kick on ports only, and the command-line back end are unchanged. Found by reading the code; not yet run
+  in Virtuoso.
+
+## 1.5.6
+
+- Suite test `CM2F_AC`: `analysis.cm2f_dm: true` adds the differential tank excitation (`dm`: the HB output pair,
+  +-0.5) to the excitation points of a structure without a swept register; with a swept register it is there as
+  before. The 2f ratio design of Design Studio follows the fundamental of a trial with the passive differential
+  resonance; with this field it reads it from the same test (`cm2f_lo` / `cm2f_hi` give its sweep). Additions only:
+  a request without the field gives the same spec, netlist and outputs as 1.5.5.
+- Command-line Spectre back end: `command.json` of a solver process records its `pid` (the process the run started:
+  the lock wrapper when there is one), so a caller that keeps a ledger of solver processes can close its entry with
+  it. Additions only.
+- Measured in Virtuoso with this version (hegazi/tail and guo/wideband, 10 GHz): the six suite tests on the Maestro
+  back end against the command-line back end at the same points - `OSC_HB`, `OSC_PN` (`design` and `delivery`),
+  `OSC_START`, `CM2F_AC` (also with `analysis.cm2f_dm`), `BIAS_DC`, `BANK_AC`. 1025 compared values, none missing;
+  `delivery` within the limits (PN within 0.008 dB); 28 values of the `design` profile (7 harmonics) outside them,
+  the harmonic scatter known since 1.5.3; one `CM2F_AC` resonance one sweep sample apart on a flat peak. Not run on
+  Maestro: PUSH / TEMP / MCO corners, `OSC_HB` at `delivery`, `cell_views`.
+
+## 1.5.5
+
+- `cell_views` (`from_design_lab(..., cell_views=)`, a field of the work-library request, CLI `--cell-view FILE`,
+  repeatable): simulate chosen DUT cells with another view, from `vco.cell_view.v1` documents
+  (`{library, cell, view, variables: [{name, value, min, max, step, unit}]}`). The TB config binds exactly those cells;
+  the default view list stays. The variables of the views become design variables of the test, and with an MCO profile
+  the ones with a range become MCO rows, while DS rows of devices inside a replaced cell are skipped with a note.
+  New single tests only (not `suite`). flux-modelpack writes these files (`fmp views --cell-view-out`).
+- MCO option `bias_delta` (`{minimum, maximum[, step]}` in volt): the range of the per-code bias offset; default
+  unchanged (-0.2..0.2 V, 5 mV).
+- Requests without these fields give the same spec, SKILL and sidecars as 1.5.4.
+
+## 1.5.4
+
+- Command-line Spectre back end, additions only (requests, netlists and the existing result fields are unchanged):
+  - `vco_tbgen.spectre.run(..., cancel_event=, before_run=)`. A set `cancel_event` (`threading.Event`) stops the
+    solver processes of the run, wrapper and Spectre together, and keeps the others from starting; the result is a
+    failed run with `cancelled: true` and the point issue `Spectre cancelled`. `before_run(folder)` is called before
+    every solver process starts; an exception it raises keeps that process and the later ones from running and is
+    raised again by `run`.
+  - Every point lists the message codes of its Spectre log with their counts (`log_codes`, for example
+    `{"CMI-2375": 2, "SPCRTRF-15310": 1}`).
+  - The noise table `VCO_HBNOISE_CONTRIB_1MHz` adds `rows`: every noisy instance as `[instance, total, flicker]` in
+    V²/Hz (`instances` stays the eight largest).
+- Documented: the time limit of a solver process is the request's `runtime.timeout_seconds` (else the site file's,
+  else 1800 s); it includes the time a lock wrapper waits.
+  Not run on Maestro: the additions are of the command-line back end; the Maestro runner is unchanged.
+
+## 1.5.3
+
+- Maestro back end, fixes of 1.5.2 found by running it in Virtuoso (hegazi/tail and guo/wideband, three codes,
+  `OSC_HB` and `OSC_PN`):
+  - a design with register bus bits failed `OSC_HB` / `OSC_PN` altogether (`SFE-874`): the save line of the new
+    source outputs lost its bus escapes when ADE copied the stimulus file. The Maestro stimulus now writes them
+    doubled.
+  - `VCO_HB_<source>_IDC_A` of a single-branch source evaluated to `nil`; its OCEAN expression is now `0-real(...)`.
+  With both fixes the source outputs agree with the command-line back end: at `delivery` 204 outputs within the
+  limits (worst new output 2.0e-4); at `design` (7 harmonics) the nA-level leakage of an ideal bias source differs
+  by up to 2.2 % (1.6e-10 A).
+  Not run on Maestro: `OSC_START`, `CM2F_AC`, `BIAS_DC`, `BANK_AC` with this version, PUSH / TEMP / PVT corners.
+
+## 1.5.2
+
+- Suite: `OSC_HB` / `OSC_PN` report the DC current and power of every control source and of every register
+  (`VCO_HB_<NAME>_IDC_A` / `_PDC_W`, both back ends; optional outputs). `VCO_HB_PDC_TOTAL_W` and the FoM outputs
+  stay the supplies only. The single-test paths are unchanged.
+  Not measured yet in Virtuoso: on the Maestro back end the new outputs (register terminal currents, the save lines
+  of the stimulus file) have only been checked offline; being optional, a missing one does not fail a run.
+
+## 1.5.1
+
+- Suite: `structure.two_f.scheme` is optional. Without it a non-empty `structure.cm_modes` adds `CM2F_AC` and the Z2
+  outputs; the swept register is `two_f.sweep_register`, or follows from the terminals of the `aux` bank cell.
+  Requests that state a scheme are unchanged.
+
 ## 1.5.0
 
 - One code tree for the development and the public edition: the public tree is an unmodified export of the

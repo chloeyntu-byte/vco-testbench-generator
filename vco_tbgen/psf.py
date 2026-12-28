@@ -1,7 +1,7 @@
 """ASCII PSF readers for the command-line Spectre back end (``-format psfascii``).
 
-``values`` is copied from VCO Design Studio ``vco_studio/simulator.py`` (``psf_values``) and
-``noise_contributions`` from ``vco_studio/noise.py`` (``_parse`` / ``contributors``); TB Generator does
+``values`` is copied from VCO Design Studio ``vco_studio/kernel/simulator.py`` (``psf_values``) and
+``noise_contributions`` from ``vco_studio/kernel/noise.py`` (``_parse`` / ``contributors``); TB Generator does
 not import Design Studio.  Both read the files Spectre 18.1 writes for hb / hbnoise / tran / ac / dc.
 """
 import re
@@ -54,7 +54,9 @@ def noise_contributions(path, offset_hz, top=8):
     """Per-instance noise shares at the sweep point nearest ``offset_hz`` of an hbnoise PSF.
 
     Every noisy instance is a STRUCT of noise terms in V^2/Hz at the output (MOS: ..., fn, total).
-    Returns {'offset_hz', 'instances': [{'instance', 'share', 'flicker_share'}]} sorted by share.
+    Returns {'offset_hz', 'total_v2_hz', 'instances': [{'instance', 'share', 'flicker_share'}], 'rows'}: ``instances``
+    are the ``top`` largest, sorted by share; ``rows`` lists every noisy instance as [instance, total, flicker]
+    in V^2/Hz, in the same order, so that a caller can group the instances by its own rule.
     """
     section = None
     types, trace, sweep = {}, {}, []
@@ -124,4 +126,5 @@ def noise_contributions(path, offset_hz, top=8):
     rows.sort(key=lambda row: -row[1])
     return dict(offset_hz=offset, total_v2_hz=grand,
                 instances=[dict(instance=name, share=total / grand, flicker_share=flicker / total if total else 0.0)
-                           for name, total, flicker in rows[:top]])
+                           for name, total, flicker in rows[:top]],
+                rows=[[name, total, flicker] for name, total, flicker in rows])

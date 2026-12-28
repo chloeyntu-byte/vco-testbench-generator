@@ -16,6 +16,7 @@ def main():
             cmd.add_argument('--level', choices=['L-b', 'L-c', 'L-e', 'suite'], required=True)
             cmd.add_argument('--delivery', help='L-e options JSON (codes, lut, push_codes, temp_codes, vdd_values, temperatures_c, offsets_hz, frequency_hints_hz)')
             cmd.add_argument('--mco', help='MCO profile (L-c/L-e): DS mco-variables.json (ds.mco_variables.v1) or an options JSON')
+            cmd.add_argument('--cell-view', action='append', help='vco.cell_view.v1 JSON: simulate a DUT cell with another view (repeatable)')
             cmd.add_argument('--mco-switch-mode', choices=['linked', 'multiplier'],
                              help='bank switch parameterization for MCO (default linked; multiplier needs MCO CDF callbacks)')
         if name in ('plan', 'materialize'):
@@ -63,6 +64,11 @@ def main():
                         raise ValueError('MCO options given both in the request and by --mco')
                     from .mco import load_options
                     data['mco'] = load_options(args.mco)
+                if args.cell_view:
+                    if 'cell_views' in data:
+                        raise ValueError('cell views given both in the request and by --cell-view')
+                    from .cell_views import load as load_cell_views
+                    data['cell_views'] = load_cell_views(args.cell_view)
                 if args.mco_switch_mode:
                     from .mco import load_options
                     options = load_options(data.get('mco'))
@@ -124,11 +130,11 @@ def main():
                 if args.overrides:
                     raise ValueError('--set belongs to the spectre back end')
                 if args.profile:
-                    from .suite import HARMS, TSTAB, fmt
+                    from .suite import profile_variables
                     profiles = (data.get('spec', {}).get('suite') or {}).get('profiles') or {}
                     if args.profile not in profiles:
                         raise ValueError('unknown profile ' + args.profile)
-                    variables = {HARMS: str(profiles[args.profile]['harmonics']), TSTAB: fmt(profiles[args.profile]['tstab_ns'] * 1e-9)}
+                    variables = {k: str(v) for k, v in profile_variables(profiles, args.profile).items()}
                 value = vco_tbgen.run(data, test=args.test, corners=args.corner, variables=variables)
             else:
                 if getattr(args, 'level', None):

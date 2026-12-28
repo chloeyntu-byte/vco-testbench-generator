@@ -152,6 +152,9 @@ def to_spec(request, *, completeness='L-c'):
         if suite:
             from .suite import install_suite
             spec = install_suite(spec, structure=data.get('structure'), analysis=analysis, pvt=data.get('pvt'))
+    if data.get('cell_views'):
+        from .cell_views import install as install_cell_views
+        spec = install_cell_views(spec, data['cell_views'])
     errors = validate(spec)
     if errors:
         raise ValueError('\n'.join(errors))

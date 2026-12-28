@@ -353,15 +353,40 @@ class SplitHierarchyTests(unittest.TestCase):
             definition = view['suite_test']['extract']['VCO_HB_Z2_MAG_OHM']
             self.assertIn('hbv("/DUT/SN",2)', definition)
             self.assertIn('hbi("DUT.MN1:1",2)', definition)
-            self.assertEqual(view['suite_test']['stimulus'], {'maestro': ['save DUT.Active_TOP.GM.MN1:1 DUT.Active_TOP.GM.MN2:1'],
+            self.assertEqual(view['suite_test']['stimulus'], {'maestro': ['save DUT.Active_TOP.GM.MN1:1 DUT.Active_TOP.GM.MN2:1',
+                                                           'save VDC VDC_SRC:p REG_main:4 REG_main:3 REG_main:2 REG_main:1 '
+                                                           'MAIN\\\\<0\\\\> MAIN\\\\<1\\\\> MAIN\\\\<2\\\\> MAIN\\\\<3\\\\> REG_aux:4 REG_aux:3 REG_aux:2 REG_aux:1 '
+                                                           'AUX\\\\<0\\\\> AUX\\\\<1\\\\> AUX\\\\<2\\\\> AUX\\\\<3\\\\>'],
                                                               'spectre': ['save DUT.MN1:1 DUT.MN2:1']})
         with TemporaryDirectory() as tmp:       # a flat export: one stimulus for both netlists, as before
             spec = to_spec(request(Path(tmp)), completeness='suite')
             test = next(t for t in spec['suite']['tests'] if t['name'] == 'CM2F_AC')
             self.assertIsInstance(test['stimulus'], list)
 
+    def test_start_up_kick_on_an_internal_node_follows_the_maestro_netlist(self):
+        from vco_tbgen.suite_maestro import stimulus_text
+        with TemporaryDirectory() as tmp:
+            data = request(Path(tmp))
+            data['structure'].update(hierarchy='split', internal_nodes={'SN': {'spectre': 'SN', 'maestro': 'SN__GM'}},
+                                     core=[dict(instance={'spectre': 'MN%d' % k, 'maestro': 'Active_TOP.GM.MN%d' % k},
+                                                drain=drain, terminal='1') for k, drain in ((1, 'OUTP'), (2, 'OUTN'))])
+            data['initial_conditions'] = {'OUTP': 'VDD+0.0005', 'OUTN': 'VDD-0.0005', 'DUT.SN': 'VDD*0.5'}
+            spec = to_spec(data, completeness='suite')
+            self.assertEqual(validate(spec), [])
+            view = suite.test_view(spec, 'OSC_START')
+            # the reference netlist keeps the name of the request; the Maestro stimulus has the name of its netlist
+            self.assertEqual(list(view['initial_conditions']), ['OUTP', 'OUTN', 'DUT.SN'])
+            self.assertEqual(stimulus_text(view).splitlines()[1], 'ic OUTP=VDD+0.0005 OUTN=VDD-0.0005 DUT.SN__GM=VDD*0.5')
+        with TemporaryDirectory() as tmp:       # a flat export, or a kick on ports only: nothing is added to the view
+            data = request(Path(tmp))
+            data['initial_conditions'] = {'OUTP': 'VDD+0.0005', 'OUTN': 'VDD-0.0005', 'DUT.SN': 'VDD*0.5'}
+            view = suite.test_view(to_spec(data, completeness='suite'), 'OSC_START')
+            self.assertNotIn('initial_conditions_maestro', view['suite_test'])
+            self.assertEqual(stimulus_text(view).splitlines()[1], 'ic OUTP=VDD+0.0005 OUTN=VDD-0.0005 DUT.SN=VDD*0.5')
+
 
 class SweptAcTests(unittest.TestCase):
+
     def test_ac_wave_over_a_swept_variable(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'ac.ac'
