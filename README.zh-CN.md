@@ -41,9 +41,13 @@ vco-tbgen plan examples/generic-request.json --json
 
 提供 DUT 的 OA 标识、`cds.lib` 映射、可写工作区及自己的 [PDK 绑定文件](docs/BINDINGS.md)。如果可执行文件不在 `PATH`，可设置 `TBGEN_VIRTUOSO`。如需加载本地环境脚本，可设置 `TBGEN_ENVIRONMENT_SCRIPT`。这些和其他本地设置可以放进一个[站点设置文件](docs/SITE.md)（英文）。请求也可通过 `runtime` 指定。
 
-支持已导出的 Design Lab 工程、已有 Maestro 测试，以及为选定 DUT 新建测试电路。[API 指南](docs/API.md)描述了三种入口和供本地加锁或调度使用的可选命令模板。
+支持已导出的 VCO Design Studio 工程、已有 Maestro 测试，以及为选定 DUT 新建测试电路。[API 指南](docs/API.md)描述了三种入口和供本地加锁或调度使用的可选命令模板。
 
 用 `vco-tbgen ui --request REQUEST.json` 打开 Studio 生成的请求：核对 DUT 接口，编辑工作点，一键在工作库的同一个 cell 里生成三个视图（schematic、config、maestro）。请求格式见[工作库请求约定](docs/TB_REQUEST.md)（英文）。
+
+### 与 VCO Design Studio、Flux Studio 配合
+
+在 [VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio) 里点 **Advanced tools** > **Open VCO TB Generator**，会把设计、控制码和带 EM 模型的各 cell 视图一起交过来。EM 模型来自 [Flux Studio](https://github.com/chloeyntu-byte/flux-studio)，先在 Design Studio 里导入。1.10.0 与 Design Studio 1.4.0、Flux Studio 1.5.0 配套。流程说明见[工具配合](https://rf-fieldwork.com/vco/#flow)。
 
 ## CLI
 

@@ -42,11 +42,18 @@ The plan returns `status: ready` for a fictional L-c fixture. Planning reads the
 
 Provide the DUT's OA identity, a `cds.lib` mapping, an owned workspace, and your [PDK binding file](docs/BINDINGS.md). Set `TBGEN_VIRTUOSO` for a Virtuoso executable outside `PATH`, and set `TBGEN_ENVIRONMENT_SCRIPT` if your site uses a shell setup script. A [site file](docs/SITE.md) can hold these and the other local settings. Requests can override them under `runtime`.
 
-Use an exported Design Lab project, a saved Maestro test or a new fixture around a selected DUT cell. The [API guide](docs/API.md) describes all three entry modes and an optional command wrapper for site locks or scheduling.
+Use an exported VCO Design Studio project, a saved Maestro test or a new fixture around a selected DUT cell. The [API guide](docs/API.md) describes all three entry modes and an optional command wrapper for site locks or scheduling.
 
 Open a Studio request with `vco-tbgen ui --request REQUEST.json`. Review the DUT interface, edit
 the operating point and generate all three views in one work-library cell. See the
 [work-library request contract](docs/TB_REQUEST.md).
+
+### With VCO Design Studio and Flux Studio
+
+[VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio) opens the generator from **Advanced tools** >
+**Open VCO TB Generator** and passes the design, its codes and the view of every cell with an EM model. That EM model comes
+from [Flux Studio](https://github.com/chloeyntu-byte/flux-studio), imported in Design Studio first. Release 1.10.0 pairs
+with Design Studio 1.4.0 and Flux Studio 1.5.0. Walk-through: [the tools together](https://rf-fieldwork.com/vco/#flow).
 
 ## CLI
 
