@@ -34,6 +34,8 @@ python -m pip install .
 vco-tbgen plan examples/generic-request.json --json
 ```
 
+The install builds the package and needs `setuptools>=77`, which pip normally downloads. On a machine without network access, have it in the environment beforehand and run `python -m pip install --no-build-isolation .`, or install a wheel built elsewhere.
+
 The plan returns `status: ready` for a fictional L-c fixture. Planning reads the request and validates the spec. It works without a Cadence installation, OA libraries or model files. See [the example](examples/README.md) for its inputs.
 
 ## Using with Cadence
@@ -97,7 +99,7 @@ Other open-source tools:
 - [Tank Scan Lab](https://github.com/chloeyntu-byte/tank-scan-lab): LC tank scans (f0, Rp, gm, startup margin, loss shares), capacitor-array C/Q and resonance
 - [Layout 3D Viewer](https://github.com/chloeyntu-byte/layout-3d-viewer): read IC layouts in 3D, locate pins and trace connections
 - [VCO ISF Explorer](https://github.com/chloeyntu-byte/vco-isf-explorer): ISF, flicker-noise up-conversion and phase-noise contributions
-- [VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio): five literature LC VCO topology families, packaged schematics and native export
+- [VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio): LC VCO structures from packs (Class-B included), packaged schematics and native export
 
 ## License
 

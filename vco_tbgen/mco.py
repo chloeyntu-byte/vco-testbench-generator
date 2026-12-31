@@ -276,14 +276,19 @@ def _add_offsets(spec, offsets):
     from .output_templates import oscillator_outputs
     noise = next(a for a in spec['analyses'] if a['kind'] == 'hbnoise')['parameters']
     hb = next(a for a in spec['analyses'] if a['kind'] == 'hb')['parameters']
-    have = {numeric(v) for v in noise['values']}
+    from .oscillator import computed_offsets
+    have = computed_offsets(noise)
     names = {row['name'] for row in spec['outputs']}
     # A single requested offset is emitted with a placeholder second value (2x); keep measured offsets only.
     measured = {v for v in have if 'VCO_HBNOISE_PN_' + offset_token(v) + 'Hz_dBc_Hz' in names} or have
     missing = sorted(set(offsets) - have)
     if not missing:
         return
-    noise['values'] = [str(v) for v in sorted(measured | set(offsets))]
+    if noise.get('start'):  # a start-stop sweep keeps its points; the missing offsets are added to them
+        noise.update(useDiscrete=True, values=[str(v) for v in sorted({numeric(v) for v in noise.get('values') or []}
+                                                                      | set(missing))])
+    else:
+        noise['values'] = [str(v) for v in sorted(measured | set(offsets))]
     rows = [row for row in oscillator_outputs(hb['p'], hb['n'], missing, supplies=spec.get('supplies', []))
             if row['name'].startswith('VCO_HBNOISE_') and row['name'] not in names]
     spec['outputs'] += rows
@@ -420,7 +425,8 @@ def mco_errors(spec):
             errors.append('/mco/outputs: the test lacks ' + name)
     noise = next((a['parameters'] for a in spec.get('analyses', []) if a['kind'] == 'hbnoise'), {})
     try:
-        have = {numeric(v) for v in noise.get('values', [])}
+        from .oscillator import computed_offsets
+        have = computed_offsets(noise)
     except ValueError:
         have = set()
     for offset in plan.get('offsets_hz', []):

@@ -48,6 +48,8 @@ def run_script(spec,folder):
         occurrence, _, terminal = signal.rpartition('/')
         drain = (signal, (spectre, occurrence+':'+terminal, signal))
     b += 'tbgenNumberedDrain='+native.sl(drain)+'\n'
+    # results whose total noise is the signal "out", which outputs() does not list
+    noise=['hbnoise_pm','pnoise']+[name for a in spec['analyses'] if a['kind']=='pnoise' for name in RESULT_NAMES['pnoise'][1:]]
     b+='tbgenAnalysisNames='+native.sl(sorted({name for a in spec['analyses'] for name in RESULT_NAMES.get(a['kind'],())}))+'\n'
     b+='tbgenExpressions='+native.sl([[o['name'],o['expression']] for o in spec.get('outputs',[]) if o.get('plot',True)])+'\n'
     b+='''foreach(point r->points() foreach(corner point->corners() foreach(test corner->tests()
@@ -71,7 +73,7 @@ def run_script(spec,folder):
      tbgenSignal=car(tbgenNumberedDrain)
      tbgenEmitWave(o ana tbgenSignal tbgenNumberedWave nil)
      tbgenEmitOutput(o strcat("__save__" tbgenSignal) tbgenNumberedWave nil)))
-   foreach(signal append(tbgenActualSignals if(member(ana '(hbnoise_pm pnoise)) then list("out") else nil))
+   foreach(signal append(tbgenActualSignals if(member(ana '(@NOISE@)) then list("out") else nil))
     when(member(signal tbgenReadSignals) || ana=='hbxf || signal=="out" || signal==car(tbgenActualSignals)
     waveResult=errset(getData(signal ?result ana) nil)
     when(waveResult
@@ -84,7 +86,7 @@ def run_script(spec,folder):
 ))))
 close(o)
 ) t)
-'''
+'''.replace('@NOISE@',' '.join(noise))
     b+='maeSetEnvOption('+t+' ?options list(list("controlMode" modeBefore)) ?session s)\nmaeSetSetup(?tests maeGetSetup(?session s) ?enabled nil ?session s)\nmaeSetSetup(?tests enabledBefore ?enabled t ?session s)\n'
     if selection.get('corners') is not None:
         b+='foreach(tbgenCorner maeGetSetup(?typeName "corners" ?session s) maeSetSetup(?corners list(if(tbgenCorner=="nominal" then "_default" else tbgenCorner)) ?enabled if(member(tbgenCorner tbgenCornersBefore) then t else nil) ?session s))\n'
@@ -133,7 +135,7 @@ def read_points(file):
 
 # Explicit IC618 reader names; no prefix/substring matching (hbxf is not hb).
 RESULT_NAMES={'hb':('hb_fd','hb_td','hb_fi'), 'hbnoise':('hbnoise_pm','hbnoise'),
-              'hbxf':('hbxf',), 'pss':('pss_fd','pss_td'), 'pnoise':('pnoise',),
+              'hbxf':('hbxf',), 'pss':('pss_fd','pss_td'), 'pnoise':('pnoise','pnoise_sample_jdly'),
               'dc':('dc','dcOp'), 'tran':('tran',), 'noise':('noise',), 'ac':('ac',)}
 
 
@@ -213,6 +215,8 @@ def verify_point(point,required,contract=None):
     match=re.search(r'Spectre completes with\s+(\d+) errors?[, .]',text,re.IGNORECASE)
     if point['native_status']!='done' or match is None or match.group(1)!='0':
         issues.append('missing zero-error Spectre terminal summary or native status is not done')
+    # a testbench cell reports in the log what makes its numbers worthless; the text may follow a progress mark
+    issues+=list(dict.fromkeys(re.findall(r'TBGEN ISSUE: (.*\S)',text)))
     rows=point.get('raw_samples',[])
     valid=[r for r in rows if all(finite(r.get(k)) for k in ['x','real','imag'])]
     if not contract or 'required' not in contract:

@@ -678,10 +678,88 @@
       ],
       "properties": {
         "schema": {
-          "const": "vco-tbgen.suite.v1"
+          "type": "string",
+          "pattern": "^vco-tbgen\\.([a-z][a-z0-9]*-)?suite\\.v1$"
+        },
+        "sidecars": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+          },
+          "additionalProperties": {
+            "type": "object"
+          }
         }
       },
       "additionalProperties": true
+    },
+    "block": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*$"
+    },
+    "veriloga": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "cell",
+          "source",
+          "terminals",
+          "parameters"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "cell": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "terminals": {
+            "type": "array"
+          },
+          "parameters": {
+            "type": "array"
+          }
+        }
+      }
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "master",
+          "terminals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "master": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "terminals": {
+            "type": "object"
+          },
+          "properties": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "model_group_file": {
+      "type": "string",
+      "minLength": 1
     }
   },
   "definitions": {

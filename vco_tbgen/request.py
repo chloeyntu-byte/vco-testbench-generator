@@ -3,8 +3,9 @@ import copy
 import math
 import re
 
+from . import blocks
 from .catalog import expand_bus
-from .oscillator import install_oscillator
+from .oscillator import install_dc, install_oscillator, noise_sweep, report_offsets
 from .spec import validate
 
 SCHEMA = 'vco.tb-request.v1'
@@ -51,6 +52,8 @@ def drop_unconnected_drivers(data):
 def to_spec(request, *, completeness='L-c'):
     if request.get('schema') != SCHEMA:
         raise ValueError('Expected ' + SCHEMA)
+    if request.get('block'):
+        return blocks.module(request['block']).to_spec(request, completeness=completeness)
     suite = completeness == 'suite'
     if completeness not in ('L-b', 'L-c', 'L-e', 'suite'):
         raise ValueError('TB requests support L-b, L-c, L-e and suite')
@@ -123,7 +126,12 @@ def to_spec(request, *, completeness='L-c'):
         saves[:0] = [dict(name='/' + name, kind='net') for name in pair]
         frequency = finite(analysis['frequency_hz'], 'Frequency guess')
         harmonics = analysis.get('harmonics', 15)
-        offsets = analysis.get('offsets_hz', [10000.])
+        sweep = analysis.get('noise_sweep')
+        if sweep is not None:
+            # the L-e and suite tests compute single offsets: those the range covers
+            offsets = analysis.get('offsets_hz') or report_offsets(noise_sweep(sweep))
+        else:
+            offsets = analysis.get('offsets_hz', [10000.])
         if supplies:
             # The first supply is the nominal core rail, independent of pin naming.
             value = supplies[0]['value']
@@ -145,13 +153,20 @@ def to_spec(request, *, completeness='L-c'):
                 raise ValueError('HB harmonics must be a positive integer')
             spec['analyses'][0]['parameters'].update(HBHarm1=str(harmonics), maxharms=[str(harmonics)])
         else:
-            spec = install_oscillator(spec, **args, offsets_hz=offsets, harmonics=harmonics)
+            spec = install_oscillator(spec, **args, offsets_hz=offsets, harmonics=harmonics, sweep=sweep)
         if data.get('mco') not in (None, False):
             from .mco import install_mco
             spec = install_mco(spec, data['mco'])
+        if analysis.get('dc_operating_point') and not suite:
+            spec = install_dc(spec)
         if suite:
             from .suite import install_suite
+            analysis = {k: v for k, v in analysis.items() if k not in ('noise_sweep', 'dc_operating_point')}
             spec = install_suite(spec, structure=data.get('structure'), analysis=analysis, pvt=data.get('pvt'))
+    if data.get('model_group_file'):
+        from .model_groups import read
+        read(data['model_group_file'])
+        spec['model_group_file'] = str(data['model_group_file'])
     if data.get('cell_views'):
         from .cell_views import install as install_cell_views
         spec = install_cell_views(spec, data['cell_views'])

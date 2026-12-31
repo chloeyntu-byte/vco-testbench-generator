@@ -210,9 +210,14 @@ def analysis_statement(analysis):
         return 'hb ' + pair + 'hb ' + ' '.join(words) + ' annotate=status'
     if kind == 'hbnoise':
         words = ['sweeptype=' + p.get('sweeptype', 'relative'), 'relharmvec=' + _list(p.get('relharmvec', ['1']))]
-        if not p.get('useDiscrete') or not p.get('values'):
-            raise ValueError('hbnoise needs discrete offsets')
-        words += ['values=' + _list(p['values']), 'maxsideband=' + str(p['maxsideband']), 'noiseout=' + _list(p['noiseout'])]
+        if p.get('start') and p.get('stop'):
+            words += ['start=' + str(p['start']), 'stop=' + str(p['stop']),
+                      'dec=' + str(p['dec']) if p.get('incrType') == 'Logarithmic' else 'lin=' + str(p['lin'])]
+        elif not p.get('useDiscrete') or not p.get('values'):
+            raise ValueError('hbnoise needs discrete offsets or a start-stop sweep')
+        if p.get('useDiscrete') and p.get('values'):
+            words.append('values=' + _list(p['values']))
+        words += ['maxsideband=' + str(p['maxsideband']), 'noiseout=' + _list(p['noiseout'])]
         return 'hbnoise ' + pair + 'hbnoise ' + ' '.join(words) + ' annotate=status'
     if kind == 'tran':
         words = ['stop=' + str(p['stop'])] + ['%s=%s' % (k, p[k]) for k in ('errpreset', 'maxstep') if p.get(k)]
@@ -229,7 +234,7 @@ def analysis_statement(analysis):
         return 'ac ac start=%s stop=%s dec=%s annotate=status' % (p['start'], p['stop'], p['dec'])
     if kind == 'dc':
         if not p.get('param'):
-            return 'dc dc annotate=status'
+            return 'dc dc ' + ('oppoint=rawfile ' if p.get('saveOppoint') else '') + 'annotate=status'
         return 'dc dc param=%s start=%s stop=%s step=%s annotate=status' % (p['param'], p['start'], p['stop'], p['step'])
     raise ValueError('the Spectre back end does not write a %s analysis' % kind)
 
@@ -260,6 +265,25 @@ def register_files(spec, folder):
         path.write_text(register_source(width))
         paths.append(path)
     return paths
+
+
+def _run_order(analyses):
+    """The enabled analyses as the netlist lists them: DC before HB (docs/TB_REQUEST.md), the rest as given."""
+    rows = [a for a in analyses if a.get('enabled', True)]
+    hb = next((i for i, a in enumerate(rows) if a['kind'] == 'hb'), len(rows))
+    late = [a for a in rows[hb:] if a['kind'] == 'dc']
+    return rows[:hb] + late + [a for a in rows[hb:] if a['kind'] != 'dc']
+
+
+def _model_warnings(view, corners):
+    """The model groups of a ``.sdb`` file are loaded by Maestro only: say so for corners that have no other models."""
+    if not view.get('model_group_file'):
+        return []
+    bare = [c['name'] for c in corners if not (c.get('models') or view.get('models'))]
+    if not bare:
+        return []
+    return ['No model file in the netlist of corner %s: the command-line Spectre back end does not read model_group_file '
+            '(%s). Name the models in the request (models).' % (', '.join(bare), view['model_group_file'])]
 
 
 def build(view, *, corner=None, overrides=None, folder=None):
@@ -344,7 +368,7 @@ def build(view, *, corner=None, overrides=None, folder=None):
             lines.append('ic ' + ' '.join('%s=%s' % (esc(k), _value_text(v)) for k, v in initial.items()))
         lines.append('simulatorOptions options reltol=%s vabstol=1e-6 iabstol=1e-12 temp=%s tnom=27 gmin=1e-12 rforce=1 '
                      'pivrel=1e-3%s' % (reltol, temp, ''.join(' %s=%s' % kv for kv in sorted(options.items()))))
-        statements = [analysis_statement(a) for a in view['analyses'] if a.get('enabled', True)]
+        statements = [analysis_statement(a) for a in _run_order(view['analyses'])]
         depth = 0
         for index, key in enumerate(sweeps):
             lines.append('%sswp%d sweep param=%s values=%s {' % ('    ' * depth, index, 'temp' if key == 'temperature' else key,
@@ -406,11 +430,18 @@ def netlist(spec, test=None, *, corner=None, overrides=None, output=None):
         text = run_row['text']
         (folder / 'input.scs').write_text(text)
         written.append(dict(netlist=str(folder / 'input.scs'), points=run_row['points'], fixed=run_row['fixed']))
-    return dict(schema='vco-tbgen.netlist.v1', backend='spectre', test=view['maestro']['test'], corner=row['name'],
-                spec_hash=digest(spec), netlists=written)
+    result = dict(schema='vco-tbgen.netlist.v1', backend='spectre', test=view['maestro']['test'], corner=row['name'],
+                  spec_hash=digest(spec), netlists=written)
+    warnings = _model_warnings(view, [row])
+    if warnings:
+        result['warnings'] = warnings
+    return result
 
 
 def view_of(spec, test=None, corners=None):
+    if spec.get('block'):
+        # its Verilog-A cells are written in Maestro only: a netlist from here would lack the stimulus
+        raise ValueError('the Spectre back end does not build %s testbenches; run them in Maestro' % spec['block'])
     if spec.get('completeness') == 'suite':
         from .suite import test_view
         return test_view(spec, test or spec['suite']['primary'], corners=corners)
@@ -425,9 +456,10 @@ def view_of(spec, test=None, corners=None):
     if hb is not None and hb.get('p') and hb.get('n'):
         # a single-test oscillator spec (L-c / L-e): the same definitions, by output name
         from .suite import hb_extracts, noise_extracts
+        from .oscillator import computed_offsets
         noise = next((a['parameters'] for a in spec['analyses'] if a['kind'] == 'hbnoise'), {})
         rows, powers = hb_extracts(hb['p'], hb['n'], spec.get('supplies', []), spec.get('registers', []))
-        rows.update(noise_extracts(hb['p'], hb['n'], [numeric(v) for v in noise.get('values', [])], powers))
+        rows.update(noise_extracts(hb['p'], hb['n'], sorted(computed_offsets(noise)), powers))
         names = {o['name'] for o in spec.get('outputs', [])}
         view['suite_test'] = dict(name=spec['maestro']['test'], stimulus={'spectre': [], 'maestro': []}, kinds={},
                                   extract={k: v for k, v in rows.items() if k in names}, profiles={})
@@ -707,7 +739,7 @@ def run(spec, test=None, *, corners=None, overrides=None, profile=None, output=N
             records = list(pool.map(one, jobs))
         if refused:
             raise refused[0]
-    points, issues, warnings = [], [], []
+    points, issues, warnings = [], [], _model_warnings(view, selected)
     for (folder, row), record in zip(jobs, records):
         for item in row['points']:
             point = _point(view, folder, item, record, len(points), keep_raw)

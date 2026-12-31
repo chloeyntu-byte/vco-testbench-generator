@@ -1,11 +1,14 @@
 """Native Maestro test creation and closed-setup augmentation."""
 import datetime
 from pathlib import Path
+import os
+import re
 import shutil
 import xml.etree.ElementTree as ET
 from . import native
 from .native import sq, sl, pairs, guard
 from .spec import digest
+from . import model_groups
 from .transaction import _save, _target, check_unlocked, work_library_request
 
 def _canon(element):
@@ -34,6 +37,20 @@ def open_setup(spec,mode='a'):
     b+='s=maeOpenSetup('+sq(m['lib'])+' '+sq(m['cell'])+' '+sq(m['view'])+' ?mode '+sq(mode)+')\n'+guard('s','open setup failed')
     if mode=='a':b+='when(axlIsSessionReadOnly(s) error("SETUP_OPEN_OR_LOCKED: close GUI or use an in-GUI plugin"))\n'
     return b
+
+
+def write_suite_sidecars(rows, setup):
+    """Write the ready-made files of a suite into the maestro view.  Each is a plain file name the view does not have
+    yet; every name is checked before the first file is written."""
+    setup = Path(setup)
+    for name in rows:
+        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name):
+            raise ValueError('sidecar must be a file name without a directory: ' + repr(name))
+        if os.path.lexists(str(setup / name)):
+            raise FileExistsError('sidecar would replace a file of the maestro view: ' + name)
+    for name, document in rows.items():
+        _save(setup / name, document)
+    return [str(setup / name) for name in rows]
 
 
 def _initial_conditions_path(spec, folder):
@@ -69,7 +86,7 @@ def test_setup(spec, folder=None):
     if spec['mode']=='add_test_to_existing':b+=guard('maeCreateTest('+t+' ?sourceTest '+sq(m['source_test'])+' ?session s)','copy test failed')
     else:
         b+=guard('maeCreateTest('+t+' ?lib '+sq(m['lib'])+' ?cell '+sq(m['cell'])+' ?view "config" ?simulator "spectre" ?session s)','create test failed')
-        env={'controlMode':'batch','analysisOrder':[a['kind'] for a in spec['analyses']],'modelFiles':[[r['path'],r.get('section','')] for r in spec.get('models',[])]}
+        env={'controlMode':'batch','analysisOrder':sorted((a['kind'] for a in spec['analyses']),key=lambda kind:kind!='dc'),'modelFiles':[[r['path'],r.get('section','')] for r in spec.get('models',[])]}
         if spec.get('initial_conditions'):
             # Explicit Spectre IC statements, native definitionFiles support verified separately.
             env['stimulusFile']=[str(_initial_conditions_path(spec, folder))]
@@ -98,6 +115,7 @@ def test_setup(spec, folder=None):
             b+=guard('maeSetVar('+sq(key)+' '+sq(value)+' ?typeValue list('+t+') ?session s)','set variable failed')
             b+='unless(equal(maeGetVar('+sq(key)+' ?typeName "test" ?typeValue '+t+' ?session s) '+sq(value)+') error("variable readback mismatch"))\n'
         if variables:b+='printf("ENABLE_TEST_VARS %L\\n" maeSetEnableTestVar('+t+' '+sl(list(variables))+' ?enabled t ?session s))\n'
+        b+=model_groups.load(spec)
         for corner in spec.get('corners',[]):
             b+=guard('maeSetCorner('+sq(corner['name'])+' ?enabled '+sl(corner.get('enabled',True))+' ?enableTests list('+t+') ?session s)','set corner failed')
             for k,v in corner.get('variables',{}).items():b+=guard('maeSetVar('+sq(k)+' '+sq(v)+' ?typeName "corner" ?typeValue list('+sq(corner['name'])+') ?session s)','corner variable failed')
@@ -122,6 +140,7 @@ def test_setup(spec, folder=None):
     for a in spec['analyses']:
         b+='fprintf(o '+sq(a['kind']+' %L\n')+' maeGetAnalysis('+t+' '+sq(a['kind'])+' ?session s))\n'
         for k,v in a['parameters'].items():b+='unless(equal(maeGetAnalysis('+t+' '+sq(a['kind'])+' ?option '+sq(k)+' ?session s) '+sl(v)+') error("reopen analysis mismatch"))\n'
+    b+=model_groups.readback(spec)
     b+='fprintf(o "ENV %L\\nVARS %L\\n" maeGetEnvOption('+t+' ?session s) maeGetSetup(?typeName "variables" ?session s))\nclose(o) maeCloseSession(?session s)\n'
     return b
 
@@ -146,8 +165,9 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
         _save(folder/'rollback.json',{'setup':str(setup),'backup':str(backup)})
         body='';expected=[]
     else:
-        from .schematic import prepare_fixture
+        from .schematic import open_pins, prepare_fixture
         body,expected=prepare_fixture(spec,folder)
+        if work_library_request(spec):body+=open_pins(spec,folder)
         if suite:
             # one stimulus file per test: its start-up kick and its extra elements
             from .suite_maestro import write_stimuli
@@ -187,8 +207,9 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
     receipt = native.execute(body, folder / 'native', spec['cds_lib'], spec['maestro']['lib'],
                              None if in_work_library else spec['library_path'], spec.get('runtime'), locked=True)
     if not existing:
-        from .schematic import design_connectivity, verify_connectivity
+        from .schematic import design_connectivity, open_pin_warnings, verify_connectivity
         verify_connectivity(folder, expected)
+        dut_warnings = open_pin_warnings(folder)
         for cell, wanted in designs:
             verify_connectivity(folder, wanted, design_connectivity(folder, cell))
     if in_work_library:
@@ -205,6 +226,8 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
             mco_files=write_sidecars(delivery_view(spec),setup)
         else:
             mco_files=write_sidecars(spec,setup)
+    # files a suite carries ready-made, written into the maestro view under the same lock
+    sidecars=write_suite_sidecars((spec.get('suite') or {}).get('sidecars') or {},setup)
     preservation=None
     if before is not None:
         from .preservation import preserve_original,native_snapshot_body
@@ -229,11 +252,15 @@ def _materialize(spec,extra,folder,*,cell_backup=None):
         result['completeness'] = level
     if mco_files:
         result['mco_profile'] = mco_files
+    if sidecars:
+        result['sidecars'] = sidecars
     if suite:
         result['tests'] = [row['name'] for row in spec['suite']['tests']]
         if designs:
             result['fixture_cells'] = [cell for cell, _wanted in designs]
     if not existing:
+        if dut_warnings:
+            result['dut_warnings'] = dut_warnings
         result.update(schematic_dir=str(setup.parent / 'schematic'), config_dir=str(setup.parent / 'config'))
     if in_work_library:
         result.update(views=sorted(views), cell_backup=cell_backup)

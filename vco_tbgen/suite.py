@@ -1159,7 +1159,7 @@ def test_view(spec, name, *, corners=None):
         stimulus = {'maestro': list(stimulus), 'spectre': list(stimulus)}
     view['suite_test'] = dict(name=name, stimulus=copy.deepcopy(stimulus), optional_outputs=list(suite.get('optional_outputs', [])),
                               extract={}, kinds={}, profile=suite['profile'], profiles=copy.deepcopy(suite['profiles']))
-    for key in ('points', 'sweep_register', 'fixture', 'note', 'design', 'bank'):
+    for key in ('points', 'sweep_register', 'fixture', 'note', 'design', 'bank', 'environment', 'save'):
         if key in test:
             view['suite_test'][key] = copy.deepcopy(test[key])
     # start-up kick on a node below the DUT: the Maestro netlist of a split export names it otherwise

@@ -115,6 +115,9 @@ def main():
                         rows = [netlist(spec, args.test, corner=name, overrides=overrides, output=Path(folder) / name) for name in corners]
                         value = dict(rows[0], corner=None, corners=[row['corner'] for row in rows],
                                      netlists=[item for row in rows for item in row['netlists']])
+                        warnings = [w for row in rows for w in row.get('warnings', [])]
+                        if warnings:
+                            value['warnings'] = warnings
                 else:
                     from .spectre import run as spectre_run
                     wrapper = None

@@ -5,7 +5,7 @@
         [--commit-to CHECKOUT --message TEXT --author-name N --author-email E]
 
 The export is the committed tree of --ref, copied as it is, without ``private/`` and without the paths listed under
-``exclude`` in ``private/publish.json``. Nothing is patched; uncommitted edits are not exported. --scan runs a release
+``exclude`` and the files of the ``blocks`` in ``private/publish.json``. Nothing is patched; uncommitted edits are not exported. --scan runs a release
 scan on the export (``python3 SCAN DIR [--allow DIR/.oss-allow]``); a finding fails the publish. --compare lists the
 files that differ from another checkout. --commit-to replaces the content of another clean git checkout with the export
 and commits there. Nothing is ever pushed.
@@ -34,11 +34,19 @@ def tree(ref='HEAD'):
     return {name: meta.split()[0] for meta, _, name in rows}
 
 
+def block_files(name):
+    """The files of one block other than the VCO (``vco_tbgen/blocks.py``): it can be left out as a whole."""
+    return ['vco_tbgen/suite_%s.py' % name, 'vco_tbgen/resources/%s_*.va' % name, 'tests/test_%s.py' % name,
+            'examples/%s-request.json' % name]
+
+
 def excludes(ref='HEAD'):
-    """``private/`` and the manifest's list at ``ref``. A public checkout has no manifest and exports everything."""
+    """``private/``, the manifest's list at ``ref`` and the files of its ``blocks``. A public checkout has no manifest and
+    exports everything."""
     if MANIFEST not in tree(ref):
         return ['private/']
-    return ['private/'] + [str(x) for x in json.loads(_git('show', ref + ':' + MANIFEST))['exclude']]
+    data = json.loads(_git('show', ref + ':' + MANIFEST))
+    return ['private/'] + [str(x) for x in data['exclude']] + [f for name in data.get('blocks', ()) for f in block_files(name)]
 
 
 def excluded(name, patterns):

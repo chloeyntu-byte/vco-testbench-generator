@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vco-tbgen"
-version = "1.5.10"
+version = "1.10.0"
 description = "Generate testbenches for LC VCOs in Virtuoso and Maestro"
 readme = "README.md"
 license = "MIT"
@@ -18,4 +18,4 @@ vco-tbgen = "vco_tbgen.__main__:main"
 packages = ["vco_tbgen", "vco_tbgen.resources"]
 
 [tool.setuptools.package-data]
-vco_tbgen = ["resources/*.json", "resources/*.il"]
+vco_tbgen = ["resources/*.json", "resources/*.il", "resources/*.va"]

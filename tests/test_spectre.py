@@ -150,6 +150,22 @@ class NetlistTests(unittest.TestCase):
             for needle in ('DUT (', 'REG_main (', 'REG_aux (', 'DEC_CODE=MAIN_CODE', 'fundfreqs=['):
                 self.assertIn(needle, text)
 
+    def test_written_netlist_orders_dc_first_and_warns_about_a_model_group_file(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = to_spec(request(root, netlist=dict(generated_dir=str(generated(root)), file='circuit.scs')))
+            spec['analyses'].append(dict(kind='dc', parameters={'saveOppoint': True}))
+            spec['model_group_file'] = '/x/groups.sdb'
+            made = spectre.netlist(spec, output=root / 'with')
+            self.assertNotIn('warnings', made)
+            lines = Path(made['netlists'][0]['netlist']).read_text().splitlines()
+            first = {kind: next(i for i, line in enumerate(lines) if line.startswith(kind)) for kind in ('dc ', 'hb ', 'hbnoise ')}
+            self.assertLess(first['dc '], first['hb '])
+            self.assertLess(first['hb '], first['hbnoise '])
+            spec['models'] = []
+            warning, = spectre.netlist(spec, output=root / 'without')['warnings']
+            self.assertIn('/x/groups.sdb', warning)
+
     def test_corners_overrides_and_sweeps(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -8,7 +8,7 @@ VCO Design Lab owns generation and OA export of its DUT. VCO TB Generator owns t
 | --- | --- | --- |
 | L-a | `dut_only(dut, cds_lib, workspace=..., runtime=...)` or `vco-tbgen dut-only REQUEST.json`. Design Lab exports the DUT before calling this API. | `dut_ready` and schematic/symbol interface readback. |
 | L-b | `from_design_lab(..., completeness="L-b")` or an explicit v1 spec with `completeness: "L-b"`. | `fixture_ready`, schematic and config paths, and terminal connectivity evidence. The generated cell has no Maestro setup. |
-| L-c | `from_design_lab(..., completeness="L-c")` or `install_oscillator(spec, frequency=..., positive=..., negative=...)`. | `prepared`, fixture plus HB/HBNOISE and qualified `VCO_` scalar outputs. Call `run` to solve. |
+| L-c | `from_design_lab(..., completeness="L-c")` or `install_oscillator(spec, frequency=..., positive=..., negative=...)`. | `prepared`, fixture plus HB/HBNOISE (and DC, when asked for) and qualified `VCO_` scalar outputs. Call `run` to solve. |
 | L-d | ISF Explorer calls `vco_tbgen.isf`, then passes the frozen v1 spec to `materialize` or `materialize_session_add`. | `prepared` for a new/offline test, or an open-session transaction receipt. HB/HBNOISE/HBXF plus ISF measurements. |
 | L-e | `from_design_lab(..., completeness="L-e", delivery=OPTIONS)` or `install_delivery(spec, frequency=..., positive=..., negative=..., options=OPTIONS)`. CLI `from-design-lab --level L-e [--delivery OPTIONS.json]`. | `prepared`; the L-c HB/HBNOISE test plus the delivery outputs and corners below. `run`, then `delivery-summary`. |
 
@@ -56,6 +56,7 @@ The JSON schema is shipped at `vco_tbgen/resources/tb-spec-v1.schema.json`. Pyth
 | `simulator_options`, `initial_conditions` | Native options and an explicit private Spectre IC stimulus. |
 | `required` | `vco-tbgen.required.v1` with analysis names, named outputs of kind scalar/waveform, and required save signal names. |
 | `source` | Generated artifact paths, provenance and hashes. |
+| `block`, `veriloga`, `instances` | A suite of another block ([other blocks](TB_REQUEST.md#other-blocks-block)): its name, the Verilog-A cells the testbench needs (an existing cell must have the same source) and their instances. |
 
 `plan` yields keep/add/ask operations and the hash of the complete input. Materialization recomputes the plan. An existing cell, stale plan or unresolved ask blocks the write. Port grading uses real symbol terminals, and expands ascending and descending buses without changing the source descriptor.
 

@@ -1,7 +1,7 @@
 """Independent VCO testbench generator. Public imports load on demand."""
 from importlib import import_module
 
-__version__ = '1.5.10'
+__version__ = '1.10.0'
 
 _EXPORTS = {
     'isf': ('isf', None),

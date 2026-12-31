@@ -67,6 +67,19 @@ def load(value):
     return rows
 
 
+def choices(library_path, top):
+    """{cell: [views]} of the cells below a generated DUT (named ``<top>_...``) that have more than one schematic view: the
+    ones a testbench can simulate in another way (ideal, equivalent circuit, EM data). LVS views are left out."""
+    out = {}
+    root = Path(library_path)
+    for folder in sorted(root.glob(top + '_*')) if root.is_dir() else []:
+        views = sorted(v.name for v in folder.iterdir() if v.is_dir() and v.name.startswith('schematic')
+                       and v.name != 'schematic_lvs')
+        if len(views) > 1:
+            out[folder.name] = views
+    return out
+
+
 def install(spec, value):
     """Return the spec with the bound cells and the variables of their views."""
     rows = load(value)

@@ -3,7 +3,7 @@
 VCO Design Studio writes a JSON object with schema `vco.tb-request.v1`. VCO TB Generator opens it with
 `vco-tbgen ui --request REQUEST.json`. The **Generate TB** action checks the edited fixture plan and creates
 `schematic`, `config`, and `maestro` under one TB cell in the mapped work library. The config binds the DUT view.
-Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power outputs.
+Maestro prepares DC (operating point saved), HB and HBNOISE with frequency, phase noise, FoM and per-supply power outputs.
 
 | Field | Type and meaning |
 | --- | --- |
@@ -18,8 +18,12 @@ Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power
 | `registers` | Optional objects with `name`, `width`, `members_lsb_first`, `code_variable`, `vdd`, `vss`, `implementation` (`veriloga`) and optional `invert`. Members name fixture nets. |
 | `variables`, `temperature_c` | Required numeric design variables, including an integer default for each code variable. Each register code variable becomes a Maestro **global** variable with that default, and the register instance reads it (`DEC_CODE`); change codes in the Maestro Variables view. Other variables are test variables. Temperature defaults to 27 °C. |
 | `models`, `runtime` | Optional ordered model inclusions with `path` and optional `section`, plus a runtime object with `virtuoso`, `environment_script`, `timeout_seconds` and `min_free_bytes` as needed. |
-| `analysis` | Required object with positive `frequency_hz`, positive integer `harmonics` (default 15), and a list of positive `offsets_hz` (default 10000 Hz). The editor displays frequency in GHz. `frequency_hz` is the HB fundamental guess for the default register codes; the Studio writes the design's frequency guess. HB needs the guess near the oscillation, so after changing a code in Maestro also update the hb fundamental guess (the tuning direction of a code depends on the DUT, for example a set bit may switch a capacitor off). The suite level reads `profile` (`design`, default / `delivery` / `converge`), optional `profiles` {name: {harmonics, tstab_ns, oversample}} (`oversample`: the HB oversampling factor, written only when a profile states it), `oscic`, `start_stop_ns`, `cm2f_lo`, `cm2f_hi`, `cm2f_points_per_decade`, `cm2f_dm` (true: the differential excitation also without a swept register) and does not use `harmonics`. |
+| `analysis` | Required object with positive `frequency_hz`, positive integer `harmonics` (default 15), and either `noise_sweep` or a list of positive `offsets_hz` (default 10000 Hz). The editor displays frequency in GHz. `frequency_hz` is the HB fundamental guess for the default register codes; the Studio writes the design's frequency guess. HB needs the guess near the oscillation, so after changing a code in Maestro also update the hb fundamental guess (the tuning direction of a code depends on the DUT, for example a set bit may switch a capacitor off). The suite level reads `profile` (`design`, default / `delivery` / `converge`), optional `profiles` {name: {harmonics, tstab_ns, oversample}} (`oversample`: the HB oversampling factor, written only when a profile states it), `oscic`, `start_stop_ns`, `cm2f_lo`, `cm2f_hi`, `cm2f_points_per_decade`, `cm2f_dm` (true: the differential excitation also without a swept register) and does not use `harmonics`. |
+| `analysis.noise_sweep` | The HBNOISE range of the editor and of L-c: `{start_hz, stop_hz, scale, points}`, default 100 kHz to 10 MHz, `log`, 1. `scale: "log"` counts points per decade, `"linear"` the points in all with both ends. PN and FoM outputs are made for 100 kHz, 1 MHz and 10 MHz as far as the range covers them (for the two ends when it covers none); one that falls between two points is computed as an extra point, never interpolated. It takes the place of `offsets_hz`; a request with `offsets_hz` only keeps its listed offsets from the command line, and the editor opens it with the default range. L-e uses `offsets_hz`, or the covered offsets of the range; the suite does the same. |
+| `analysis.dc_operating_point` | `true` adds a DC analysis with **Save DC Operating Point** (L-c and L-e), run before HB. The Studio and the editor set it; absent means no DC analysis. |
+| `model_group_file` | Optional absolute path of a Maestro setup file (`.sdb`) with model groups: a `maestro.sdb`, or corners saved from the Corners Setup form. Its model groups and corners are merged into the new setup before the corners of the request, by Maestro's own loader; every group is checked afterwards and listed in the receipt (`MODEL_GROUPS`). With a `corners` list, only the listed corners stay enabled; without one, the corners of the file keep the state they have there. See “Model groups” below. |
 | `corners` | Optional list of objects with `name`, `variables` and optional `enabled`. |
+| `cell_views` | Optional list of `vco.cell_view.v1` documents `{schema, library, cell, view, variables?}`: the cell simulates with that view in the TB config, and the variables the view reads become design variables. The window shows and changes them under **DUT views**. |
 | `lock_command` | Optional site wrapper argv prefix. The Studio resolves `{library}` in its `sim_lock_command` before writing this field. The generator serializes work-library writes with an advisory lock on the mapped directory. |
 | `delivery` | Optional L-e CLI options. The editor generates L-c. |
 | `spectre_lock_command` | Optional argv prefix of the command-line Spectre runs (`run --backend spectre`); default `lock_command`. A solver run touches no library, so this prefix can leave out a per-library lock and let points run in parallel. |
@@ -69,3 +73,23 @@ their simulation results: the result folder that a saved history points to
 new setup's `Interactive.0` cannot overwrite it. The receipt lists the moves in `history_backups`.
 Close the targeted cell in Virtuoso before replacement. The backup and the work-library directory must be on the
 same filesystem. Keep the receipt directory with the Maestro setup because it contains the initialization stimulus.
+
+### Model groups
+
+The editor offers every `*.sdb` in the program folder (the one that holds `vco-tbgen`) and chooses
+`VCO_TB_gen_model_group.sdb` first; **Browse…** takes a file from anywhere. The line below the field names the groups
+found, or says why the file cannot be used; the testbench is then generated without model groups. To make the file: set up
+the model groups once in a Maestro view, then copy its `maestro.sdb` under that name. Git ignores `*.sdb` files here,
+because they hold the paths of a PDK.
+
+### Pins of the DUT
+
+The receipt lists pins in the DUT hierarchy that no net reaches (`dut_warnings`), and the editor logs them. A schematic
+saved while Virtuoso still held an earlier symbol of a cell has lost such connections; the solver then reports that an
+instance “requires 4 terminals, but has only 3”.
+
+## Other blocks (`block`)
+
+A request with `"block": "<name>"` builds the suite of another circuit instead of the VCO fixture. A block is the module
+`vco_tbgen/suite_<name>.py` with its Verilog-A resources; a request for a block that is not installed is refused. No block
+comes with this package.

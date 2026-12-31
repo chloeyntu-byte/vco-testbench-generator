@@ -9,6 +9,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import publish_public  # noqa: E402
+sys.path.insert(0, str(ROOT))
+from vco_tbgen.blocks import BLOCKS  # noqa: E402
 
 
 def committed():
@@ -38,7 +40,9 @@ class PublishTests(unittest.TestCase):
                 self.assertEqual(not path.is_symlink() and bool((out / name).stat().st_mode & 0o100), tree[name] == '100755', name)
             for pattern in patterns[1:]:                         # no stale entry in the manifest
                 self.assertTrue(any(publish_public.excluded(name, [pattern]) for name in left_out), pattern)
-            # code, tools, schema, tests and documentation are never personal
+            # code, tools, schema, tests and documentation are never personal; only a whole block can be left out
+            blocks = [p for name in BLOCKS for p in publish_public.block_files(name)]
+            left_out = {name for name in left_out if not publish_public.excluded(name, blocks)}
             shared = ('vco_tbgen/', 'tools/', 'schema/', 'tests/', 'docs/')
             self.assertEqual([name for name in left_out if name.startswith(shared) or '/' not in name], [])
 

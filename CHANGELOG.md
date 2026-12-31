@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+## 1.10.0
+
+- HB / Noise: the noise analysis sweeps a range (start, stop, logarithmic or linear, points; default 100 kHz to 10 MHz, one
+  point per decade) in place of single offsets. PN and FoM at 100 kHz, 1 MHz and 10 MHz are outputs as far as the range
+  covers them. Requests that list `offsets_hz` still open, and give the same specs from the command line.
+- A DC analysis with a saved DC operating point is part of the testbench (`analysis.dc_operating_point`).
+- Model group file: the editor loads the model groups of a Maestro setup file into the new testbench, by default
+  `VCO_TB_gen_model_group.sdb` in the program folder (`model_group_file`).
+- **DUT views:** the window shows the cells of the DUT with several views (ideal, fitted model, EM data) and which one the
+  testbench simulates with; a hand-off with `cell_views` presets it, **Add view file…** adds a fitted model with its variables.
+- The window follows the screen resolution, and **Generate TB** and the log stay visible in a low window. A wrong entry is
+  named in the message. A second hand-off brings the window to the front.
+- The receipt and the log name pins of the DUT hierarchy that no net reaches.
+- A block other than the VCO is known when its module is in the package; a request for a missing one says so.
+- The editor no longer carries the model group file of one request over to another that names none.
+- The command-line Spectre back end warns when a corner has no models besides those of `model_group_file`, which it does not read.
+- The command-line Spectre netlist runs the DC analysis before HB.
+- The editor refuses a request of a block that is not installed with the message of the command line.
+- The default grid of real-valued MCO device knobs is a named constant; no change in behaviour.
+- README: what an offline install needs.
+
+## 1.9.0
+
+- Release of the block modules; nothing changes for VCO testbenches.
+
+## 1.8.0
+
+- A line `TBGEN ISSUE: ...` in the solver log is an issue of the run.
+- MCO variables of a design knob that sets devices of different widths have no step: MCO refuses at Start a link group
+  whose members differ in their number of steps. A knob is left out when its present value is 0 or when it sets only some
+  uses of a cell, because MCO changes every use.
+
+## 1.7.0
+
+- Suite stimulus that contains brackets goes into Maestro as a definition file, because ADE reads a stimulus file as a
+  template; results of sampled pnoise are read; an instance of a stand-alone fixture can name its view.
+
+## 1.6.0
+
+- A Verilog-A cell that a spec carries is used only when the cell already in the library has the same source.
+- Ready-made files of a suite (`suite.sidecars`) must be plain file names that the maestro view does not have yet;
+  both the spec schema and materialize check this.
+- Suites of other blocks (`block` of a request) are modules of their own (docs/TB_REQUEST.md).
+
 ## 1.5.10
 
 - `from_design_lab` with a project instead of a generated design finds the generator of Design Studio at its present place

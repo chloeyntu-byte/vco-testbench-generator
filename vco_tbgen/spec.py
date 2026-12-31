@@ -23,12 +23,15 @@ def validate(spec):
         if 'const' in node and value!=node['const']:errors.append(path+': unsupported version')
         if 'enum' in node and value not in node['enum']:errors.append(path+': invalid choice')
         if isinstance(value,str) and len(value)<node.get('minLength',0):errors.append(path+': empty')
+        if isinstance(value,str) and not re.search(node.get('pattern',''),value):errors.append(path+': invalid choice')
         if isinstance(value,(int,float)) and not isinstance(value,bool):
             if value<node.get('minimum',-math.inf) or value>node.get('maximum',math.inf):errors.append(path+': out of range')
         if isinstance(value,dict):
             for key in node.get('required',[]):
                 if key not in value:errors.append(path+'/'+key+': required')
+            names=node.get('propertyNames',{}).get('pattern')
             for key,val in value.items():
+                if names and not re.fullmatch(names,key):errors.append(path+'/'+key+': invalid name')
                 rule=node.get('properties',{}).get(key,node.get('additionalProperties',True))
                 if rule is False:errors.append(path+'/'+key+': unknown field')
                 elif isinstance(rule,dict):check(val,rule,path+'/'+key)
@@ -36,11 +39,17 @@ def validate(spec):
             for i,val in enumerate(value):check(val,node.get('items',{}),path+'/'+str(i))
     check(spec,schema,'')
     if errors:return errors
+    if spec.get('block'):
+        from .blocks import module
+        try:block=module(spec['block'])
+        except ValueError as exc:return ['/block: %s'%exc]
+        return block.spec_errors(spec)
     if spec.get('completeness')=='suite':
         # a suite is an L-e delivery spec (its primary test) plus the sealed multi-test plan
         from .suite import delivery_view, suite_errors
         return validate(delivery_view(spec))+suite_errors(spec) if isinstance(spec.get('suite'),dict) else ['/suite: required for the suite level']
     if 'suite' in spec:return ['/suite: the multi-test plan belongs to the suite level']
+    if 'model_group_file' in spec and not Path(spec['model_group_file']).is_absolute():errors.append('/model_group_file: absolute path required')
     for key in ['workspace','cds_lib','library_path']:
         if not Path(spec[key]).is_absolute():errors.append('/'+key+': absolute path required')
     for row in [spec['dut'],spec['maestro']]:
@@ -102,8 +111,8 @@ def validate(spec):
         if spec['mode'] != 'create_new' or kinds or injection or spec.get('analysis_bundle'):
             errors.append('/completeness: L-b creates a new fixture without an analysis or injection')
     elif level in ('L-c', 'L-e'):
-        if kinds != {'hb', 'hbnoise'} or injection or spec.get('analysis_bundle'):
-            errors.append('/completeness: '+level+' requires HB and HBNOISE without ISF')
+        if kinds - {'dc'} != {'hb', 'hbnoise'} or injection or spec.get('analysis_bundle'):
+            errors.append('/completeness: '+level+' requires HB and HBNOISE (DC optional) without ISF')
         required = spec.get('required', {})
         if set(required.get('analyses', [])) != {'hb', 'hbnoise'}:
             errors.append('/required/analyses: '+level+' requires qualified HB and HBNOISE')

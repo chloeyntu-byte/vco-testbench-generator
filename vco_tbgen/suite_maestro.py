@@ -8,6 +8,7 @@ sections.  The nominal corner is disabled as for an L-e delivery test: every tes
 """
 from pathlib import Path
 
+from . import model_groups
 from .maestro import global_variables, open_setup
 from .native import guard, pairs, sl, sq
 from .suite import delivery_view, test_names, test_view
@@ -86,8 +87,15 @@ def suite_setup(spec, folder=None):
         env = {'controlMode': 'batch', 'analysisOrder': [a['kind'] for a in view['analyses']],
                'modelFiles': [[r['path'], r.get('section', '')] for r in view.get('models', [])]}
         if name in stimuli:
-            env['stimulusFile'] = [str(stimuli[name])]
+            # ADE reads a stimulus file as a template, where "[" starts a command; a definition file is included as it is
+            env['definitionFiles' if '[' in stimulus_text(view) else 'stimulusFile'] = [str(stimuli[name])]
+        env.update(view['suite_test'].get('environment') or {})
         b += guard('maeSetEnvOption('+t+' ?options '+pairs(env)+' ?session s)', 'set environment failed '+name)
+        for k, v in (view['suite_test'].get('environment') or {}).items():
+            b += 'unless(equal(maeGetEnvOption('+t+' ?option '+sq(k)+' ?session s) '+sl(v)+') error('+sq('environment readback mismatch: '+name+'/'+k)+'))\n'
+        if view['suite_test'].get('save'):
+            # the ADE "save" keep option of this test; without it the environment default (allpub) applies
+            b += 'asiSetKeepOptionVal(maeGetTestSession('+t+' ?session s) \'save '+sq(view['suite_test']['save'])+')\n'
         variables = dict(view.get('variables', {}))
         if view.get('mco'):
             from .mco import bias_offsets, biased_expression
@@ -116,6 +124,7 @@ def suite_setup(spec, folder=None):
     for key, value in codes.items():
         b += guard('maeSetVar('+sq(key)+' '+sq(value)+' ?session s)', 'set global variable failed')
         b += 'unless(equal(maeGetVar('+sq(key)+' ?session s) '+sq(value)+') error("global variable readback mismatch"))\n'
+    b += model_groups.load(spec)
     corners = spec['suite']['corners']
     for corner in corners:
         disabled = [n for n in names if n not in corner['tests']]
@@ -141,5 +150,9 @@ def suite_setup(spec, folder=None):
             for k, v in a['parameters'].items():
                 b += 'unless(equal(maeGetAnalysis('+t+' '+sq(a['kind'])+' ?option '+sq(k)+' ?session s) '+sl(v)+') error("reopen analysis mismatch"))\n'
         b += 'fprintf(o '+sq(name+' ENV %L\n')+' maeGetEnvOption('+t+' ?session s))\n'
+        if view['suite_test'].get('save'):
+            b += ('unless(equal(asiGetKeepOptionVal(maeGetTestSession('+t+' ?session s) \'save) '+sq(view['suite_test']['save'])
+                  + ') error('+sq('reopen save option mismatch: '+name)+'))\n')
+    b += model_groups.readback(spec)
     b += 'fprintf(o "VARS %L\\nCORNERS %L\\n" maeGetSetup(?typeName "variables" ?session s) maeGetSetup(?typeName "corners" ?session s))\nclose(o) maeCloseSession(?session s)\n'
     return b

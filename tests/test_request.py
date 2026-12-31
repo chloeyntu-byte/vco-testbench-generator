@@ -55,6 +55,11 @@ class RequestTests(unittest.TestCase):
                 'taps<0>,taps<1>', 'taps<0:1>'))
             verify_connectivity(root, wired)
 
+    def test_block_that_is_not_installed(self):
+        with self.assertRaisesRegex(ValueError, "block 'pll' is not installed"):
+            to_spec(dict(schema='vco.tb-request.v1', block='pll'))
+
+
     def test_cli_and_dut_protection(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -207,7 +212,9 @@ class WindowTests(unittest.TestCase):
             root = tk.Tk()
             self.addCleanup(root.destroy)
             app = GeneratorWindow(root, path)
-            app.offsets.set('1000000, 10000000')
+            app.noise_start.set('10k')
+            app.noise_scale.set('Linear')
+            app.noise_points.set('51')
             app.harmonics.set('9')
             request['analysis']['harmonics'] = 25  # the new request changes this default
             request['variables']['CODE'] = 1
@@ -216,13 +223,63 @@ class WindowTests(unittest.TestCase):
             second.write_text(json.dumps(request))
             app.receive({'request': str(second)})
             app.poll_inbox()
-            self.assertEqual(app.offsets.get(), '1000000, 10000000')
+            self.assertEqual((app.noise_start.get(), app.noise_scale.get(), app.noise_points.get()), ('10k', 'Linear', '51'))
             self.assertEqual(app.harmonics.get(), '25')
             self.assertEqual(app.variables['CODE'].get(), '1')
             self.assertNotIn('BIAS', app.variables)
             self.assertNotIn(('controls', 0), app.source_values)
-            self.assertIn('Kept edited HB / Noise settings: offsets', app.log.get('1.0', 'end'))
+            self.assertIn('Kept edited HB / Noise settings: noise_start, noise_scale, noise_points', app.log.get('1.0', 'end'))
 
+
+    def test_dut_views_are_preset_and_can_be_changed(self):
+        import tkinter as tk
+        from vco_tbgen.ui import VIEW_DEFAULT, GeneratorWindow
+
+        with TemporaryDirectory() as tmp:
+            request = fixture(Path(tmp))
+            lib, top = request['dut']['lib'], request['dut']['cell']
+            for cell, views in (('_PASSIVE', ('schematic', 'schematic_lvs', 'schematic_nport_sim', 'symbol')),
+                                ('_IND', ('schematic', 'schematic_fit')), ('_GM', ('schematic', 'symbol'))):
+                for view in views:
+                    (Path(request['library_path'])/(top + cell)/view).mkdir(parents=True)
+            request['cell_views'] = [dict(schema='vco.cell_view.v1', library=lib, cell=top + '_PASSIVE',
+                                          view='schematic_nport_sim')]
+            path = Path(tmp)/'request.json'
+            path.write_text(json.dumps(request))
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            app = GeneratorWindow(root, path)
+            self.assertEqual({c: v.get() for c, v in app.view_vars.items()},
+                             {top + '_PASSIVE': 'schematic_nport_sim', top + '_IND': VIEW_DEFAULT})
+            self.assertEqual(app._snapshot()['cell_views'][0]['view'], 'schematic_nport_sim')
+            app.view_vars[top + '_PASSIVE'].set(VIEW_DEFAULT)
+            self.assertNotIn('cell_views', app._snapshot())
+            fit = Path(tmp)/'fit.json'
+            fit.write_text(json.dumps(dict(schema='vco.cell_view.v1', library=lib, cell=top + '_IND', view='schematic_fit',
+                                           variables=[dict(name='IND_ID', value=40, min=30, max=50, unit='um')])))
+            with patch('vco_tbgen.ui.filedialog.askopenfilename', return_value=str(fit)):
+                app._add_view()
+            self.assertEqual(to_spec(app._snapshot())['variables']['IND_ID'], 40)
+
+    def test_wrong_entry_is_named(self):
+        import tkinter as tk
+        from vco_tbgen.ui import GeneratorWindow
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'request.json'
+            path.write_text(json.dumps(fixture(Path(tmp))))
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            app = GeneratorWindow(root, path)
+            app.frequency.set('abc')
+            app.generate()
+            self.assertIn("Frequency guess (GHz): 'abc' is not a number", app.log.get('1.0', 'end'))
+            root.geometry('800x500')                         # a low window: the button is still inside
+            root.update()
+            self.assertLess(app.generate_button.winfo_rooty() + app.generate_button.winfo_height(),
+                            root.winfo_rooty() + root.winfo_height() + 1)
+            app.receive({'request': None})
+            app.poll_inbox()
 
     def test_one_click_uses_edited_settings(self):
         import tkinter as tk

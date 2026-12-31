@@ -58,6 +58,45 @@ def register_view(lib,width):
     return b
 
 
+def veriloga_view(lib, row):
+    """A Verilog-A cell a spec carries: source, symbol and CDF parameters.  An existing cell is used only when its
+    source is the same; it is never written over."""
+    cell = row['cell']
+    ids = sq(lib)+' '+sq(cell)
+    b = 'if(ddGetObj('+ids+') then\n'
+    b += 'tbgenText="" tbgenPort=nil\ntbgenFile=ddGetObj('+ids+' "veriloga" "veriloga.va")\n'
+    b += 'when(tbgenFile tbgenPort=infile(tbgenFile~>readPath))\n'
+    b += 'when(tbgenPort while(gets(tbgenLine tbgenPort) tbgenText=strcat(tbgenText tbgenLine)) close(tbgenPort))\n'
+    b += ('unless(equal(tbgenText '+sq(row['source'])+') error('
+          + sq('Existing Verilog-A cell %s/%s differs from the request source' % (lib, cell))+'))\n')
+    b += 'else\n'
+    b += 'f=ddGetObj('+sq(lib)+' '+sq(cell)+' "veriloga" "veriloga.va" nil "w")\n'+guard('f', 'VA view create failed')
+    b += 'o=outfile(f~>writePath) fprintf(o "%s" '+sq(row['source'])+') close(o) ddReleaseObj(f)\n'
+    b += guard('ahdlUpdateViewInfo('+sq(lib)+' ?cell '+sq(cell)+' ?view "veriloga")', 'VA interface extraction failed')
+    b += symbol(lib, cell, row['terminals'])
+    b += 'c=cdfGetBaseCellCDF(ddGetObj('+sq(lib)+' '+sq(cell)+'))\nunless(c c=cdfCreateBaseCellCDF(ddGetObj('+sq(lib)+' '+sq(cell)+')))\n'
+    for name, value in row['parameters']:
+        b += 'unless(cdfFindParamByName(c '+sq(name)+') cdfCreateParam(c ?name '+sq(name)+' ?type "string" ?defValue '+sq(value)+' ?parseAsCEL "yes" ?parseAsNumber "yes"))\n'
+    b += 'cdfSaveCDF(c)\n)\n'
+    return b
+
+
+def open_pins(spec, folder):
+    """SKILL that lists the pins of the DUT hierarchy no net reaches. A schematic saved while Virtuoso still held an
+    earlier symbol has lost such connections: the solver then reports a terminal count."""
+    dut = spec['dut']
+    return ((Path(__file__).resolve().parent/'resources/open_pins.il').read_text()
+            + 'o=outfile('+sq(Path(folder)/'open-pins.tsv')+')\n'
+            + 'tbgenOpenPins(o '+' '.join(sq(dut[k]) for k in ('lib', 'cell', 'view'))+" makeTable('tbgenSeen nil))\nclose(o)\n")
+
+
+def open_pin_warnings(folder):
+    file = Path(folder)/'open-pins.tsv'
+    rows = [row.split('\t') for row in file.read_text().splitlines()] if file.is_file() else []
+    return ['DUT cell %s: pin %s of %s (%s) is not connected' % (cell, pin, instance, master)
+            for cell, instance, master, pin in rows]
+
+
 def create_tb(spec,folder):
     lib=spec['maestro']['lib'];cell=spec['maestro']['cell'];lp=spec['library_path']
     b=(Path(__file__).resolve().parent/'resources/connectivity.il').read_text()+'\nsimulator(\'spectre)\n'
@@ -69,6 +108,7 @@ def create_tb(spec,folder):
     b+='unless(equal(ddGetObj('+sq(lib)+')~>readPath '+sq(str(Path(lp).resolve()))+') error("Target library path mismatch"))\n'
     b+='when(ddGetObj('+sq(lib)+' '+sq(cell)+') error("Refusing existing TB cell"))\n'
     for width in sorted(set(r['width'] for r in spec.get('registers',[]))):b+=register_view(lib,width)
+    for row in spec.get('veriloga',[]):b+=veriloga_view(lib,row)
     b+='cv=dbOpenCellViewByType('+sq(lib)+' '+sq(cell)+' "schematic" "schematic" "w")\n'+guard('cv','TB create failed')
     expected=[];counter=0
     def instance(ml,mc,mv,name,nets,props):
@@ -97,6 +137,8 @@ def create_tb(spec,folder):
         instance(lib,register_cell(r['width']),'symbol',r['name'],{'bits<'+str(r['width']-1)+':0>':','.join(reversed(r['members_lsb_first'])),'vdd':r['vdd'],'vss':r['vss']},{'WIDTH':r['width'],'DEC_CODE':r['code_variable'],'INVERT':r.get('invert',0)})
     for p in spec.get('probes',[]):
         instance('analogLib','iprobe' if p['kind']=='iprobe' else 'vdc','symbol',p['name'],{'PLUS':p['net'],'MINUS':p['internal_net']},{} if p['kind']=='iprobe' else {'vdc':'0'})
+    for row in spec.get('instances',[]):
+        instance(*row['master'],row['name'],row['terminals'],row.get('properties',{}))
     b+='schCheck(cv)\n'+guard('dbSave(cv)','TB save failed')+'dbClose(cv)\n'
     b+='cv=dbOpenCellViewByType('+sq(lib)+' '+sq(cell)+' "schematic" "" "r")\no=outfile('+sq(Path(folder)/'connectivity.tsv')+')\nforeach(inst cv~>instances foreach(it inst~>instTerms fprintf(o "%s\\t%s\\t%s\\n" inst~>name it~>name it~>net~>name))) close(o) dbClose(cv)\n'
     b+='h=hdbOpen('+sq(lib)+' '+sq(cell)+' "config" "w")\n'+guard('h','config create failed')
@@ -151,6 +193,13 @@ def create_design(spec, design, folder):
                  'hdbSetDefaultStopListString(h "spectre veriloga")', 'hdbSave(h)']:
         b += guard(call, 'fixture config write failed')
     b += 'hdbClose(h)\n'
+    # an instance that names a view is bound to it, like the DUT of the testbench cell
+    for row in design['instances']:
+        if row.get('view'):
+            b += 'h=hdbOpen('+sq(lib)+' '+sq(cell)+' "config" "a")\n'
+            b += guard('hdbSetObjBindRule(h list(list('+sq(lib)+' '+sq(cell)+' "schematic" '+sq(row['name'])+')) list(\'hdbcBindingRule list('
+                       +sq(row['master'][0])+' '+sq(row['master'][1])+' '+sq(row['view'])+')))', 'fixture view binding failed')
+            b += guard('hdbSave(h)', 'fixture config save failed') + 'hdbClose(h)\n'
     return b, expected
 
 

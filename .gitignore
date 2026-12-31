@@ -10,3 +10,4 @@ coverage/
 *.bak-*
 *.cdslck*
 *.oa-lock*
+*.sdb

@@ -33,6 +33,8 @@ python -m pip install .
 vco-tbgen plan examples/generic-request.json --json
 ```
 
+安装时要构建软件包，需要 `setuptools>=77`，pip 通常会联网下载。离线机器请先在环境中备好它，再运行 `python -m pip install --no-build-isolation .`；或安装在别处预先构建的 wheel。
+
 示例是虚构的 L-c 请求，计划返回 `status: ready`。规划阶段仅读取并验证请求，无需 Cadence、OA 库或模型文件。输入说明见[离线示例](examples/README.md)。
 
 ## 在 Cadence 中使用
@@ -94,7 +96,7 @@ L-a 至 L-e、suite、MCO 配置、会话保留和结果核验详见[规范](doc
 - [Tank Scan Lab](https://github.com/chloeyntu-byte/tank-scan-lab)：LC 谐振腔扫描（f0、Rp、gm、起振裕量、损耗分摊）、电容阵列 C/Q 与谐振
 - [Layout 3D Viewer](https://github.com/chloeyntu-byte/layout-3d-viewer)：三维阅读版图、定位 pin、追踪连接
 - [VCO ISF Explorer](https://github.com/chloeyntu-byte/vco-isf-explorer)：ISF、闪烁噪声上变频与相噪贡献
-- [VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio)：五类文献 LC VCO 拓扑、分层原理图与原生导出
+- [VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio)：LC VCO 结构包（自带 Class-B）、分层原理图与原生导出
 
 ## 许可证
 
